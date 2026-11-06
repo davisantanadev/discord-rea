@@ -40,6 +40,8 @@ function prepareHelper(dataDir) {
   if (process.platform !== "win32") return Promise.resolve(null);
   if (helperPath) return Promise.resolve(helperPath);
   if (compiling) return compiling;
+  // The installed app only uses the helper shipped next to it, never compiles
+  // one on the PC (compiling and running an .exe is what antivirus programs block)
   if (app.isPackaged) {
     // Copies compiled here by older versions (what antivirus programs flagged)
     try {

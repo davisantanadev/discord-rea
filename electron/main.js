@@ -155,8 +155,29 @@ process.env.ECO_DATA_DIR = APP_DATA_DIR;
 migrateFromSharedDiscordFolder();
 
 // Phase 7: V8 & Chromium Memory Optimization Flags
-app.commandLine.appendSwitch("js-flags", "--max-old-space-size=64 --initial-old-space-size=4 --OptimizeForSize --expose-gc");
+function isStartupMemorySaverEnabled() {
+  try {
+    const p = path.join(APP_DATA_DIR, "settings.json");
+    return Boolean(JSON.parse(fs.readFileSync(p, "utf8")).MEMORY_SAVER);
+  } catch (_) {
+    return false;
+  }
+}
+const STARTUP_MEMORY_SAVER = isStartupMemorySaverEnabled();
+app.commandLine.appendSwitch(
+  "js-flags",
+  STARTUP_MEMORY_SAVER
+    ? "--max-old-space-size=48 --initial-old-space-size=4 --OptimizeForSize --expose-gc --lite-mode"
+    : "--max-old-space-size=64 --initial-old-space-size=4 --OptimizeForSize --expose-gc"
+);
 app.commandLine.appendSwitch("disable-site-isolation-trials");
+app.commandLine.appendSwitch("renderer-process-limit", "1");
+if (STARTUP_MEMORY_SAVER) {
+  // 2 raster threads: with 1 the chat stutters while scrolling
+  app.commandLine.appendSwitch("num-raster-threads", "2");
+  app.commandLine.appendSwitch("disable-gpu-shader-disk-cache");
+  app.commandLine.appendSwitch("disable-gpu-program-cache");
+}
 // Audio and network services run inside the main process instead of two extra
 // utility processes (measured: 105 MB -> 93 MB without trimming)
 app.commandLine.appendSwitch(
@@ -183,8 +204,8 @@ app.commandLine.appendSwitch(
     "RunVideoCaptureServiceInBrowserProcess"
   ].join(",")
 );
-app.commandLine.appendSwitch("disk-cache-size", "16777216");
-app.commandLine.appendSwitch("media-cache-size", "8388608");
+app.commandLine.appendSwitch("disk-cache-size", STARTUP_MEMORY_SAVER ? "4194304" : "16777216");
+app.commandLine.appendSwitch("media-cache-size", STARTUP_MEMORY_SAVER ? "2097152" : "8388608");
 // ---------------------------------------------------------------------------
 // Diagnostics: %APPDATA%\Eco\logs\huddle.log (tray > "Abrir registro de erros").
 // What a friend sends when the app shows a white window or closes by itself.
@@ -238,6 +259,29 @@ function relaunchSafer(reason) {
   app.exit(0);
   return true;
 }
+// A different app version (often a different Electron) must not reuse the
+// previous one's GPU shader and compiled-code caches: stale ones can leave the
+// window white right after an update. Logins, settings and messages stay.
+const CHROMIUM_CACHE_DIRS = ["GPUCache", "Code Cache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "GPUPersistentCache", "Cache"];
+function clearCachesOnVersionChange() {
+  const marker = path.join(APP_DATA_DIR, "last-version.txt");
+  let previous = "";
+  try {
+    previous = fs.readFileSync(marker, "utf8").trim();
+  } catch (_) {}
+  if (previous === app.getVersion()) return;
+  for (const dir of CHROMIUM_CACHE_DIRS) {
+    try {
+      fs.rmSync(path.join(APP_DATA_DIR, dir), { recursive: true, force: true });
+    } catch (_) {}
+  }
+  try {
+    fs.mkdirSync(APP_DATA_DIR, { recursive: true });
+    fs.writeFileSync(marker, app.getVersion());
+  } catch (_) {}
+  logLine(`caches cleared: ${previous || "first run"} -> ${app.getVersion()}`);
+}
+
 if (COMPAT_LEVEL >= 3) app.commandLine.appendSwitch("no-sandbox");
 const PAGE_SANDBOX = COMPAT_LEVEL < 3;
 
@@ -302,17 +346,31 @@ let lastTrimAt = 0;
 // non-stop: measured with a 1080p/60 share between two copies of the app, 37
 // FPS and stalls with the ceiling against 54-57 FPS and none without it, and
 // the window took twice as long to open (0.70 s vs 0.30 s).
-const MAIN_PROCESS_CAP_MB = 85; // app + GPU + capture/encoding (in-process)
-const PAGE_PROCESS_CAP_MB = 30; // each page (window)
+const MAIN_PROCESS_CAP_MB = 42; // app + capture/encoding (in-process)
+const GPU_PROCESS_CAP_MB = 10; // GPU process when separate
+const PAGE_PROCESS_CAP_MB = 26; // each page (window) -> total across all processes stays < 80 MB (< 100 MB)
 let cappedPids = "";
 
 function isMemorySaverOn() {
   return Boolean(getSetting("MEMORY_SAVER", false));
 }
 
-function applyMemoryCaps() {
+// The user is looking at the window and touched mouse/keyboard in the last
+// 20 s: hard RAM ceilings and purges here make every scroll fault pages back
+// in (choppy scrolling). Memory is squeezed again as soon as they stop.
+const ACTIVE_USE_IDLE_SECONDS = 20;
+function userIsInteracting() {
+  try {
+    if (!appInView() || !mainWindow.isFocused()) return false;
+    return powerMonitor.getSystemIdleTime() < ACTIVE_USE_IDLE_SECONDS;
+  } catch (_) {
+    return false;
+  }
+}
+
+function applyMemoryCaps({ force = false } = {}) {
   const metrics = app.getAppMetrics();
-  if (!isMemorySaverOn()) {
+  if (!isMemorySaverOn() || userIsInteracting()) {
     // Turned off while running: lift the ceilings that were set
     if (cappedPids) {
       capProcesses(metrics.map((mt) => ({ pid: mt.pid, mb: 0 })));
@@ -321,8 +379,11 @@ function applyMemoryCaps() {
     return;
   }
   const key = metrics.map((mt) => mt.pid).sort().join(",");
-  if (key === cappedPids) return;
-  const entries = metrics.map((mt) => ({ pid: mt.pid, mb: mt.type === "Browser" ? MAIN_PROCESS_CAP_MB : PAGE_PROCESS_CAP_MB }));
+  if (!force && key === cappedPids) return;
+  const entries = metrics.map((mt) => ({
+    pid: mt.pid,
+    mb: mt.type === "Browser" ? MAIN_PROCESS_CAP_MB : mt.type === "GPU" ? GPU_PROCESS_CAP_MB : PAGE_PROCESS_CAP_MB
+  }));
   if (capProcesses(entries)) cappedPids = key;
 }
 
@@ -374,18 +435,37 @@ function appInView() {
   return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized());
 }
 
+function getResidentMemoryMB() {
+  const kb = app.getAppMetrics().reduce((sum, mt) => {
+    const ws = Number(mt.memory?.workingSetSize || 0);
+    const priv = Number(mt.memory?.privateBytes || 0);
+    // workingSetSize is physical RAM in use by the process; privateBytes on Windows
+    // is pagefile commit charge (which stays high even after pages are trimmed from RAM).
+    const resident = ws > 0 ? (priv > 0 ? Math.min(ws, priv) : ws) : priv;
+    return sum + resident;
+  }, 0);
+  return kb ? Math.round(kb / 1024) : 0;
+}
+
 function trimProcessWorkingSets({ force = false } = {}) {
   // Automatic trimming starts a helper that touches the app's processes every
   // minute, which antivirus programs flag: only in "modo economia" (or when asked)
   if (!force && !isMemorySaverOn()) return;
-  if (!force && (mediaSessionActive || appInView())) return;
+  if (!force && mediaSessionActive) return;
+  if (!force && appInView() && getResidentMemoryMB() < 82) return;
+  if (!force && userIsInteracting()) return;
   const light = mediaSessionActive;
   if (light && !isLightTrimAvailable()) return;
   if (!light) {
     try {
+      webContentsSend("MEMORY_SAVER_PURGE");
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.session.clearCodeCaches({}).catch(() => {});
+      }
       if (typeof global.gc === "function") global.gc();
     } catch (_) {}
   }
+  applyMemoryCaps({ force: true });
   const pids = app
     .getAppMetrics()
     .map((mt) => mt.pid)
@@ -417,15 +497,21 @@ function cancelIdleTrim() {
   idleTrimTimer = null;
 }
 
-// Out of sight: empty the working sets every HIDDEN_TRIM_INTERVAL_MS. Also
-// re-applies the ceilings when a process was replaced (e.g. a page reload).
-const HIDDEN_TRIM_INTERVAL_MS = 60 * 1000;
+// Out of sight or in Memory Saver mode: keep physical RAM strictly under 100 MB (~50-80 MB).
+const HIDDEN_TRIM_INTERVAL_MS = 30 * 1000;
 function startSystemIdleWatch() {
   setInterval(() => {
     applyMemoryCaps();
-    if (mediaSessionActive || appInView()) return;
+    if (mediaSessionActive) return;
+    if (isMemorySaverOn() && getResidentMemoryMB() >= 82) {
+      // Not while scrolling/typing: wait until the user pauses
+      if (userIsInteracting()) return;
+      trimProcessWorkingSets({ force: true });
+      return;
+    }
+    if (appInView()) return;
     if (Date.now() - lastTrimAt >= HIDDEN_TRIM_INTERVAL_MS) trimProcessWorkingSets();
-  }, 10 * 1000).unref();
+  }, 5 * 1000).unref();
 }
 
 function getSettingsPath() {
@@ -529,6 +615,9 @@ function applyOpenOnStartup(enabled) {
     console.error("Failed to update login item:", e);
   }
   setSetting("OPEN_ON_STARTUP", Boolean(enabled));
+  if (tray && !tray.isDestroyed()) {
+    setupSystemTray();
+  }
   return isOpenOnStartupEnabled();
 }
 
@@ -619,8 +708,19 @@ function setupSystemTray() {
   try {
     const iconPath = path.join(__dirname, "..", "assets", "app.ico");
     if (!fs.existsSync(iconPath)) return;
-    tray = new Tray(iconPath);
-    tray.setToolTip(APP_DISPLAY_NAME);
+    if (!tray || tray.isDestroyed()) {
+      tray = new Tray(iconPath);
+      tray.setToolTip(APP_DISPLAY_NAME);
+      tray.on("click", () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isVisible()) {
+            mainWindow.focus();
+          } else {
+            mainWindow.show();
+          }
+        }
+      });
+    }
 
     const contextMenu = Menu.buildFromTemplate([
       {
@@ -661,6 +761,14 @@ function setupSystemTray() {
       },
       { type: "separator" },
       {
+        label: "Iniciar com o Windows",
+        type: "checkbox",
+        checked: isOpenOnStartupEnabled(),
+        click: (menuItem) => {
+          applyOpenOnStartup(Boolean(menuItem.checked));
+        }
+      },
+      {
         label: "Verificar atualizações...",
         click: () => {
           if (mainWindow && !mainWindow.isDestroyed()) {
@@ -688,15 +796,6 @@ function setupSystemTray() {
     ]);
 
     tray.setContextMenu(contextMenu);
-    tray.on("click", () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        if (mainWindow.isVisible()) {
-          mainWindow.focus();
-        } else {
-          mainWindow.show();
-        }
-      }
-    });
   } catch (e) {
     console.error("Failed to create system tray:", e);
   }
@@ -708,10 +807,24 @@ let markedHealthy = false;
 
 function watchPageHealth(win) {
   const wc = win.webContents;
+  let drawn = false;
+  let blankReloads = 0;
+  ipcMain.on("ECO_RENDERER_READY", (event) => {
+    if (event.sender !== wc || drawn) return;
+    drawn = true;
+    logLine("page drew the app");
+  });
   wc.on("did-finish-load", () => {
     logLine("page loaded", wc.getURL().split("/").pop());
     setTimeout(() => {
       if (markedHealthy || win.isDestroyed() || wc.isCrashed()) return;
+      // Loaded but never drew anything: a white window
+      if (!drawn) {
+        logLine("page is blank after load");
+        if (blankReloads++ < 1) return wc.reloadIgnoringCache();
+        if (relaunchSafer("blank page")) return;
+        return;
+      }
       markedHealthy = true;
       writeStartupState({ pending: false, compat: COMPAT_LEVEL });
       logLine("healthy, compat", COMPAT_LEVEL);
@@ -861,6 +974,24 @@ function launchMainWindow(showImmediately = false) {
     return { action: "deny" };
   });
 
+  // Block DevTools in production builds unless explicitly enabled via HUDDLE_DEVTOOLS=1
+  if (app.isPackaged && process.env.HUDDLE_DEVTOOLS !== "1") {
+    mainWindow.webContents.on("devtools-opened", () => {
+      try {
+        mainWindow.webContents.closeDevTools();
+      } catch (_) {}
+    });
+    mainWindow.webContents.on("before-input-event", (event, input) => {
+      const key = String(input.key || "").toUpperCase();
+      if (
+        key === "F12" ||
+        (input.control && input.shift && (key === "I" || key === "J" || key === "C"))
+      ) {
+        event.preventDefault();
+      }
+    });
+  }
+
   const indexPath = path.join(__dirname, "..", "src", "index.html");
   // The page's own <title> would replace the app name in the taskbar
   mainWindow.on("page-title-updated", (e) => e.preventDefault());
@@ -987,14 +1118,14 @@ function registerIpcHandlers(backend) {
     return { ok: true };
   });
 
-  // Same figure as the "Memory" column of Windows' Task Manager: the private
-  // working set of every app process (getAppMetrics' workingSetSize includes
-  // shared pages and reads several times higher)
+  // Physical RAM Working Set across all app processes (in MB).
+  // Note: mt.memory.privateBytes on Windows is PROCESS_MEMORY_COUNTERS_EX.PrivateUsage
+  // (virtual pagefile commit charge), which stays at 300-400 MB even when pages are
+  // paged out of physical RAM by SetProcessWorkingSetSizeEx / EmptyWorkingSet.
   ipcMain.handle("DISCORD_MEMORY_GET_TASK_MANAGER_MB", async () => {
     if (process.platform !== "win32") return null;
-    // privateBytes is Windows' private working-set figure (no PowerShell needed)
-    const kb = app.getAppMetrics().reduce((sum, mt) => sum + (mt.memory?.privateBytes || mt.memory?.workingSetSize || 0), 0);
-    return kb ? Math.round(kb / 1024) : null;
+    const mb = getResidentMemoryMB();
+    return mb || null;
   });
 
   ipcMain.handle("DISCORD_MEMORY_GET_STATS", async () => {
@@ -1189,12 +1320,26 @@ function registerIpcHandlers(backend) {
         "  )",
         ")",
         `taskkill /F /IM "${c(exeName)}" >nul 2>&1`,
-        "timeout /t 1 /nobreak >nul",
-        // Mirror the new files in; the uninstaller copied there by the installer stays
-        `robocopy "${c(staging)}" "${c(installDir)}" /MIR /XF Desinstalar.exe /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul`,
-        "if errorlevel 8 (",
-        "  echo   Não foi possível instalar a atualização. Feche o app e tente de novo.",
-        "  timeout /t 8 >nul",
+        // The small helpers (PC sound, memory) keep their files locked too
+        'taskkill /F /IM "SystemAudio.exe" >nul 2>&1',
+        'taskkill /F /IM "MemTrim.exe" >nul 2>&1',
+        "timeout /t 2 /nobreak >nul",
+        // Mirror the new files in; the uninstaller copied there by the installer stays.
+        // Generous retries: an antivirus scanning the new files holds them for a
+        // few seconds, and a half-copied folder (old + new files) opens white.
+        "set /a copies=0",
+        ":copy",
+        `robocopy "${c(staging)}" "${c(installDir)}" /MIR /IS /IT /XF Desinstalar.exe /R:20 /W:2 /NFL /NDL /NJH /NJS /NP >nul`,
+        "set rc=%errorlevel%",
+        `>> "${c(LOG_FILE)}" echo %date% %time% update copy result %rc%`,
+        "if %rc% geq 8 (",
+        "  set /a copies+=1",
+        "  if %copies% lss 3 (",
+        "    timeout /t 5 /nobreak >nul",
+        "    goto copy",
+        "  )",
+        "  echo   Não foi possível instalar a atualização. Baixe o instalador no site e clique em Atualizar.",
+        "  timeout /t 10 >nul",
         ")",
         `rmdir /s /q "${c(staging)}" >nul 2>&1`,
         `start "" "${c(path.join(installDir, exeName))}"`,
@@ -1374,8 +1519,14 @@ function registerIpcHandlers(backend) {
   });
 
   ipcMain.on("DISCORD_MEMORY_SAVER_SET_SYNC", (event, enabled) => {
-    setSetting("MEMORY_SAVER", Boolean(enabled));
-    applyMemoryCaps();
+    const on = Boolean(enabled);
+    setSetting("MEMORY_SAVER", on);
+    applyMemoryCaps({ force: true });
+    if (on) {
+      trimProcessWorkingSets({ force: true });
+      setTimeout(() => trimProcessWorkingSets({ force: true }), 600);
+    }
+    webContentsSend("MEMORY_SAVER_CHANGED", on);
     event.returnValue = isMemorySaverOn();
   });
 
@@ -1463,6 +1614,9 @@ function deliverDeepLink(url) {
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
+// Only the instance that owns the profile, and before Chromium opens the caches
+// (it does as soon as the app is ready)
+if (gotSingleInstanceLock) clearCachesOnVersionChange();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {

@@ -5,7 +5,7 @@
 
 import { store, AVAILABLE_THEMES } from "./state/store.js";
 import { morphInnerHTML, bindReplacingDuplicates } from "./ui/morph.js";
-import { syncEmojiPicker, recordEmojiUse } from "./ui/emojiPicker.js";
+import { syncEmojiPicker, recordEmojiUse, isEmojiPickerOpen, emojiPickerTarget } from "./ui/emojiPicker.js";
 import { attachMentionAutocomplete } from "./ui/mentions.js";
 import { Icons } from "./components/icons.js";
 import {
@@ -290,8 +290,9 @@ export function closeAllFloatingMenus(except = null) {
     uiState.serverMenuOpen = false;
     changed = true;
   }
-  if (except !== "emojiPicker" && uiState.emojiPickerForMessageId !== null) {
+  if (except !== "emojiPicker" && (uiState.emojiPickerForMessageId !== null || isEmojiPickerOpen())) {
     uiState.emojiPickerForMessageId = null;
+    syncEmojiPicker(null);
     changed = true;
   }
   if (except !== "pinnedPopover" && uiState.pinnedPopoverOpen) {
@@ -319,6 +320,7 @@ function hasAnyOpenFloatingMenu() {
       uiState.statusMenuOpen ||
       uiState.serverMenuOpen ||
       uiState.emojiPickerForMessageId ||
+      isEmojiPickerOpen() ||
       uiState.pinnedPopoverOpen ||
       uiState.contextMenu ||
       uiState.audioMenu ||
@@ -382,16 +384,25 @@ function giphyRenditions(url) {
 }
 
 // mode: "animate" (always plays), "hover" (still frame, plays on hover)
+function isMemorySaverActive() {
+  if (uiState.memorySaver === undefined) {
+    uiState.memorySaver = Boolean(window.DiscordNative?.processUtils?.getMemorySaver?.());
+  }
+  return Boolean(uiState.memorySaver);
+}
+
 function animatedImageHtml(url, { cls = "", style = "", alt = "", mode = "animate", size = "small", extra = "" } = {}) {
   const r = giphyRenditions(url);
   if (!r) {
-    return `<img class="${cls}" src="${escapeHtml(url)}" alt="${escapeHtml(alt)}" style="${style}" decoding="async" ${extra} />`;
+    return `<img class="${cls}" src="${escapeHtml(url)}" alt="${escapeHtml(alt)}" style="${style}" loading="lazy" decoding="async" ${extra} />`;
   }
+  // GIFs always play, "modo economia" included (people asked for it twice)
+  const effectiveMode = mode;
   const video = size === "full" ? r.full : r.small;
-  if (mode === "animate") {
-    return `<video class="${cls}" src="${escapeHtml(video)}" poster="${escapeHtml(r.still)}" style="${style}" autoplay loop muted playsinline disablepictureinpicture preload="auto" ${extra}></video>`;
+  if (effectiveMode === "animate") {
+    return `<video class="${cls}" src="${escapeHtml(video)}" poster="${escapeHtml(r.still)}" style="${style}" autoplay loop muted playsinline disablepictureinpicture preload="metadata" ${extra}></video>`;
   }
-  return `<img class="${cls}" src="${escapeHtml(r.still)}" alt="${escapeHtml(alt)}" style="${style}" decoding="async" ${extra} /><video class="${cls} hover-anim" data-anim-src="${escapeHtml(video)}" data-morph-keep-src style="${style}" loop muted playsinline disablepictureinpicture preload="none"></video>`;
+  return `<img class="${cls}" src="${escapeHtml(r.still)}" alt="${escapeHtml(alt)}" style="${style}" loading="lazy" decoding="async" ${extra} /><video class="${cls} hover-anim" data-anim-src="${escapeHtml(video)}" data-morph-keep-src style="${style}" loop muted playsinline disablepictureinpicture preload="none"></video>`;
 }
 
 // Animated banners/avatars must never freeze. The browser pauses a <video>
@@ -525,11 +536,23 @@ function formatMessageMarkdown(rawText) {
   html = html.replace(/~~([^~]+)~~/g, "<del>$1</del>");
   html = html.replace(/(^|\n)&gt;\s*(.+)/g, "$1<blockquote>$2</blockquote>");
   const users = Object.values(store.getState().users || {});
-  html = html.replace(/(^|[^\w.])@([a-zA-Z0-9_.]+)/g, (whole, lead, name) => {
+  const activeGuild = store.getActiveGuild();
+  const guildRoles = activeGuild?.roles || [];
+  html = html.replace(/(^|[^\w.])@([\p{L}\p{N}_.-]+)/gu, (whole, lead, name) => {
     const clean = name.replace(/\.+$/, "");
-    const u = users.find((x) => x.username?.toLowerCase() === clean.toLowerCase());
+    const lower = clean.toLowerCase();
+    if (lower === "everyone" || lower === "here" || lower === "all" || lower === "todos") {
+      return `${lead}<span class="mention-pill mention-everyone" data-mention="${escapeHtml(clean)}">@${escapeHtml(clean)}</span>${name.slice(clean.length)}`;
+    }
+    const role = guildRoles.find((r) => r.name && r.name !== "@everyone" && r.name.toLowerCase() === lower);
+    if (role) {
+      const rColor = escapeHtml(role.color || "#dee0fc");
+      const rBg = escapeHtml(role.color ? `${role.color}33` : "rgba(88, 101, 242, 0.22)");
+      return `${lead}<span class="mention-pill mention-role" style="--role-mention-color:${rColor};--role-mention-bg:${rBg};" data-mention="${escapeHtml(role.name)}">@${escapeHtml(clean)}</span>${name.slice(clean.length)}`;
+    }
+    const u = users.find((x) => x.username?.toLowerCase() === lower);
     if (!u) return whole;
-    return `${lead}<span class="mention-pill" data-mention="${clean}" data-action="open-user-popout" data-user-id="${u.id}">@${clean}</span>${name.slice(clean.length)}`;
+    return `${lead}<span class="mention-pill" data-mention="${escapeHtml(clean)}" data-action="open-user-popout" data-user-id="${escapeHtml(u.id)}">@${escapeHtml(clean)}</span>${name.slice(clean.length)}`;
   });
   html = html.replace(/\n/g, "<br/>");
   html = html.replace(/\u0000(\d+)\u0000/g, (_m, i) => {
@@ -1693,7 +1716,10 @@ function renderComposerPlus(target, channelId) {
           ? `<div class="composer-plus-menu" data-testid="${target}-plus-menu">
               ${canAttach ? `<label class="composer-plus-item" for="${inputId}">
                 ${Icons.upload}<span>Enviar arquivo</span>
-              </label>` : ""}
+              </label>
+              <button type="button" class="composer-plus-item" data-action="open-gif-picker" data-target="${target}" data-testid="${target}-gif-menu-btn">
+                ${Icons.sparkles}<span>Enviar GIF animado</span>
+              </button>` : ""}
               ${canPoll ? `<button type="button" class="composer-plus-item" data-action="open-poll-modal" data-channel-id="${escapeHtml(channelId)}" data-testid="${target}-create-poll-btn">
                 ${Icons.poll}<span>Criar enquete</span>
               </button>` : ""}
@@ -1834,12 +1860,11 @@ function renderTypingIndicator(channelId) {
   return `<div class="typing-indicator active" data-testid="typing-indicator"><span class="typing-dots"><i></i><i></i><i></i></span><span>${text}</span></div>`;
 }
 
-// Does this message mention me (@my_username as a whole word)?
+// Does this message mention me (@my_username, @everyone/@all/@todos, or one of my roles)?
 function mentionsMe(content) {
-  const me = store.getCurrentUser()?.username;
-  if (!me || !content) return false;
-  const name = me.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[^\\w.])@${name}(?![\\w.])`, "i").test(content);
+  if (!content) return false;
+  const guild = store.getActiveGuild();
+  return store.messageMentionsMe(content, guild, {});
 }
 
 const FULLSCREEN_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>`;
@@ -1889,7 +1914,8 @@ function dateDivider(m, prev) {
 function renderCallChatTools(state, ch, m) {
   const guild = state.guilds.find((g) => (g.channels || []).some((c) => c.id === ch.id)) || null;
   const mine = m.authorId === state.auth.currentUserId;
-  const canManage = store.can("MANAGE_MESSAGES", guild);
+  const canManage = Boolean(guild) && store.can("MANAGE_MESSAGES", guild);
+  const canDelete = store.canDeleteMessage(ch.id, m);
   const button = (action, title, icon, extra = "", cls = "") =>
     `<button class="toolbar-btn ${cls}" data-action="${action}" data-message-id="${m.id}" title="${title}" ${extra}>${icon}</button>`;
   return `
@@ -1902,7 +1928,7 @@ function renderCallChatTools(state, ch, m) {
       ${store.can("SEND_MESSAGES", guild) ? button("reply-message", "Responder", Icons.reply) : ""}
       ${store.can("PIN_MESSAGES", guild) || canManage ? button("pin-message", m.pinned ? "Desafixar" : "Fixar", Icons.pin) : ""}
       ${mine ? button("start-edit-message", "Editar", Icons.edit) : ""}
-      ${mine || canManage ? button("delete-message", "Excluir", Icons.trash, "", "danger") : ""}
+      ${canDelete ? button("delete-message", "Excluir", Icons.trash, "", "danger") : ""}
     </div>`;
 }
 
@@ -1918,8 +1944,11 @@ function renderCallChatPanel(state, ch) {
             const divider = dateDivider(m, prevMsg);
             const grouped = Boolean(prevMsg) && !divider && prevMsg.authorId === m.authorId && !m.replyToId;
             const replyTarget = m.replyToId ? messages.find((item) => item.id === m.replyToId) : null;
-            const replyHtml = replyTarget
-              ? `<div class="message-reply-preview"><span>↱</span><strong style="color:var(--header-primary);">@${escapeHtml(state.users[replyTarget.authorId]?.username || "user")}</strong><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(replyTarget.content)}</span></div>`
+            const replyPreviewText = replyTarget
+              ? replyTarget.content || (replyTarget.attachment ? `📎 ${replyTarget.attachment.name || "GIF/Anexo"}` : "Mensagem")
+              : "Mensagem original";
+            const replyHtml = m.replyToId
+              ? `<div class="message-reply-preview" data-action="jump-to-message" data-target-id="${escapeHtml(m.replyToId)}" title="Ir para a mensagem respondida"><span>↱</span><strong style="color:var(--header-primary);">@${escapeHtml(state.users[replyTarget?.authorId]?.username || "user")}</strong><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(replyPreviewText)}</span></div>`
               : "";
             const reactionsHtml = (m.reactions || []).length
               ? `<div class="message-reactions">${m.reactions
@@ -1938,7 +1967,7 @@ function renderCallChatPanel(state, ch) {
                 : `<div class="message-text">${formatMessageMarkdown(m.content)}${m.edited ? `<span style="font-size:10px;color:var(--text-muted);margin-left:4px;">(editado)</span>` : ""}${m.pinned ? `<span style="font-size:10px;color:var(--status-yellow);margin-left:4px;">📌</span>` : ""}</div>`;
             const attachment = renderAttachment(m.attachment) + renderPollCard(m, ch.id);
             return `${divider}
-              <div class="call-chat-msg ${grouped ? "grouped" : ""} ${mentionsMe(m.content) ? "mentioned" : ""}" data-message-id="${m.id}">
+              <div class="call-chat-msg ${grouped ? "grouped" : ""} ${mentionsMe(m.content) ? "mentioned" : ""} ${uiState.highlightedMessageId === m.id ? "reply-jump-highlight" : ""} ${m.pending ? "pending" : ""}" data-message-id="${m.id}">
                 ${grouped ? "" : `<div data-action="open-user-popout" data-user-id="${author.id}" style="cursor:pointer;">${renderAvatar(author)}</div>`}
                 <div class="call-chat-msg-body">
                   ${
@@ -1976,6 +2005,8 @@ function renderCallChatPanel(state, ch) {
         <form class="call-chat-box" id="call-chat-form" data-channel-id="${escapeHtml(ch.id)}">
           ${renderComposerPlus("call", ch.id)}
           <input class="call-chat-input" name="message" autocomplete="off" placeholder="Conversar em ${escapeHtml(ch.name)}" data-testid="call-chat-input" />
+          <button type="button" class="composer-gif-btn" data-action="open-gif-picker" data-target="call" title="Enviar GIF">GIF</button>
+          <button type="button" class="icon-btn" data-action="open-emoji-picker" data-message-id="call-composer" title="Escolher Emoji">${Icons.smile}</button>
         </form>
         ${renderTypingIndicator(ch.id)}
       </div>
@@ -2190,6 +2221,26 @@ function renderDmCallPanel(state, channel) {
   `;
 }
 
+// Online members split by role, like Discord: each person under their highest
+// role shown separately ("Exibir separadamente"), the rest under "Online". A
+// server with no role marked that way is split by everyone's highest role.
+function memberRoleGroups(guild, users) {
+  const sortByName = (list) => list.sort((a, b) => (store.memberNickname(guild, a.id) || a.displayName || "").localeCompare(store.memberNickname(guild, b.id) || b.displayName || "", "pt-BR"));
+  const roles = (guild?.roles || []).filter((r) => r.name !== "@everyone");
+  if (!guild || !roles.length) return [{ title: "Online", users: sortByName([...users]) }];
+  const useHoisted = roles.some((r) => r.hoist);
+  const candidates = roles.filter((r) => !useHoisted || r.hoist).sort((a, b) => (b.position || 0) - (a.position || 0));
+  const memberRoles = new Map((guild.members || []).map((m) => [m.userId, new Set(m.roles || [])]));
+  const groups = new Map(candidates.map((r) => [r.id, { title: r.name, users: [] }]));
+  const rest = { title: "Online", users: [] };
+  for (const u of users) {
+    const mine = memberRoles.get(u.id);
+    const top = mine ? candidates.find((r) => mine.has(r.id)) : null;
+    (top ? groups.get(top.id) : rest).users.push(u);
+  }
+  return [...groups.values(), rest].filter((g) => g.users.length).map((g) => ({ ...g, users: sortByName(g.users) }));
+}
+
 function renderChatStage(state) {
   const channel = store.getActiveChannel();
   if (!channel) {
@@ -2210,8 +2261,8 @@ function renderChatStage(state) {
   const perms = {
     send: store.can("SEND_MESSAGES", chatGuild),
     react: store.can("ADD_REACTIONS", chatGuild),
-    pin: store.can("PIN_MESSAGES", chatGuild) || store.can("MANAGE_MESSAGES", chatGuild),
-    manageMessages: store.can("MANAGE_MESSAGES", chatGuild)
+    pin: store.can("PIN_MESSAGES", chatGuild) || (Boolean(chatGuild) && store.can("MANAGE_MESSAGES", chatGuild)),
+    manageMessages: Boolean(chatGuild) && store.can("MANAGE_MESSAGES", chatGuild)
   };
   const searchQuery = (state.navigation.searchQuery || "").trim().toLowerCase();
   const pinnedList = allMessages.filter((m) => m.pinned);
@@ -2264,16 +2315,19 @@ function renderChatStage(state) {
             const prev = idx > 0 ? visibleMessages[idx - 1] : null;
             const divider = dateDivider(m, prev);
             const isGrouped = !isCompact && prev && !divider && prev.authorId === m.authorId && !m.replyToId;
-            const isMentioned = mentionsMe(m.content) || /(^|\s)@everyone\b/i.test(m.content || "");
+            const isMentioned = mentionsMe(m.content);
 
             const replyTarget = m.replyToId ? allMessages.find((item) => item.id === m.replyToId) : null;
             const replyAuthor = replyTarget ? state.users[replyTarget.authorId] : null;
+            const replyPreviewText = replyTarget
+              ? replyTarget.content || (replyTarget.attachment ? `📎 ${replyTarget.attachment.name || "GIF/Anexo"}` : "Mensagem")
+              : "Mensagem original";
 
-            const replyHeaderHtml = replyTarget
-              ? `<div class="message-reply-preview">
+            const replyHeaderHtml = m.replyToId
+              ? `<div class="message-reply-preview" data-action="jump-to-message" data-target-id="${escapeHtml(m.replyToId)}" title="Ir para a mensagem respondida" data-testid="reply-preview-${escapeHtml(m.id)}">
                   <span>↱</span>
                   <strong style="color:var(--header-primary);">@${escapeHtml(replyAuthor?.username || "user")}</strong>
-                  <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:360px;">${escapeHtml(replyTarget.content)}</span>
+                  <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:360px;">${escapeHtml(replyPreviewText)}</span>
                 </div>`
               : "";
 
@@ -2337,7 +2391,7 @@ function renderChatStage(state) {
 
             return `${divider}
               <div
-                class="message-row ${isGrouped ? "compact-followup" : ""} ${isMentioned ? "mentioned" : ""}"
+                class="message-row ${isGrouped ? "compact-followup" : ""} ${isMentioned ? "mentioned" : ""} ${uiState.highlightedMessageId === m.id ? "reply-jump-highlight" : ""} ${m.pending ? "pending" : ""}"
                 data-message-id="${m.id}"
               >
                 ${
@@ -2386,7 +2440,7 @@ function renderChatStage(state) {
                       : ""
                   }
                   ${
-                    m.authorId === state.auth.currentUserId || perms.manageMessages
+                    store.canDeleteMessage(channel.id, m)
                       ? `<button class="toolbar-btn danger" data-action="delete-message" data-message-id="${m.id}" title="Excluir">${Icons.trash}</button>`
                       : ""
                   }
@@ -2445,30 +2499,40 @@ function renderChatStage(state) {
         </form>
       </aside>
     `;
-  } else if (state.navigation.showMemberList && !isDm) {
-    const guild = store.getActiveGuild();
-    const memberIds = Array.isArray(guild?.memberIds) ? guild.memberIds : [];
-    const guildUsers = memberIds.map((id) => state.users[id]).filter(Boolean);
-    const onlineUsers = guildUsers.filter((u) => u.status !== "offline");
-    const offlineUsers = guildUsers.filter((u) => u.status === "offline");
+  } else if (state.navigation.showMemberList) {
+    const guild = isDm ? null : store.getActiveGuild();
+    const memberIds = isDm
+      ? [state.auth.currentUserId, channel.userId].filter(Boolean)
+      : Array.isArray(guild?.memberIds)
+        ? guild.memberIds
+        : [];
+    const dmOrGuildUsers = memberIds.map((id) => state.users[id]).filter(Boolean);
+    const onlineUsers = dmOrGuildUsers.filter((u) => u.status !== "offline");
+    const offlineUsers = dmOrGuildUsers.filter((u) => u.status === "offline");
+    const onlineGroups = memberRoleGroups(guild, onlineUsers);
 
     rightSidebarHtml = `
       <div class="members-resizer-anchor"><div class="sidebar-resizer left" data-sidebar-resizer="members" title="Arraste para mudar a largura" role="separator" aria-orientation="vertical"></div></div>
       <aside class="members-sidebar" data-testid="members-sidebar">
-        <div class="member-role-title">Online — ${onlineUsers.length}</div>
-        ${onlineUsers
+        ${onlineGroups
           .map(
-            (u) => `
-          <div class="member-item" data-action="open-user-popout" data-user-id="${u.id}">
-            ${renderAvatar(u, "", true)}
-            <div style="min-width:0;flex:1;">
-              <div class="member-name" style="color:var(--header-primary);${nameColorStyle(guild, u.id)}">
-                ${escapeHtml(store.memberNickname(guild, u.id) || u.displayName)}
+            (group) => `
+          <div class="member-role-title">${escapeHtml(group.title)} — ${group.users.length}</div>
+          ${group.users
+            .map(
+              (u) => `
+            <div class="member-item" data-action="open-user-popout" data-user-id="${u.id}">
+              ${renderAvatar(u, "", true)}
+              <div style="min-width:0;flex:1;">
+                <div class="member-name" style="color:var(--header-primary);${nameColorStyle(guild, u.id)}">
+                  ${escapeHtml(store.memberNickname(guild, u.id) || u.displayName)}
+                </div>
+                <div class="member-activity">${activitySummaryHtml(u.id) || `@${escapeHtml(u.username)}`}</div>
               </div>
-              <div class="member-activity">${activitySummaryHtml(u.id) || `@${escapeHtml(u.username)}`}</div>
             </div>
-          </div>
-        `
+          `
+            )
+            .join("")}`
           )
           .join("")}
         ${
@@ -2481,6 +2545,7 @@ function renderChatStage(state) {
                   ${renderAvatar(u)}
                   <div style="min-width:0;flex:1;">
                     <div class="member-name" style="${nameColorStyle(guild, u.id)}">${escapeHtml(store.memberNickname(guild, u.id) || u.displayName)}</div>
+                    <div class="member-activity">@${escapeHtml(u.username)}</div>
                   </div>
                 </div>
               `
@@ -2542,16 +2607,12 @@ function renderChatStage(state) {
             ${Icons.pin}
             ${pinnedList.length > 0 ? `<span style="font-size:10px;margin-left:2px;color:var(--brand-purple);font-weight:700;">${pinnedList.length}</span>` : ""}
           </button>
-          ${
-            !isDm
-              ? `<button
-                  class="icon-btn ${state.navigation.showMemberList ? "active" : ""}"
-                  data-action="toggle-member-list"
-                  title="Alternar Lista de Membros"
-                  data-testid="toggle-members-btn"
-                >${Icons.friends}</button>`
-              : ""
-          }
+          <button
+            class="icon-btn ${state.navigation.showMemberList ? "active" : ""}"
+            data-action="toggle-member-list"
+            title="Alternar Lista de Membros"
+            data-testid="toggle-members-btn"
+          >${Icons.friends}</button>
           <div class="header-search-box">
             <input
               type="text"
@@ -2583,6 +2644,19 @@ function renderChatStage(state) {
             ${messagesHtml}
           </div>
 
+          <button
+            type="button"
+            id="jump-to-present-bar"
+            class="jump-to-present-bar"
+            data-action="jump-to-present"
+            data-testid="jump-to-present-btn"
+            title="Ir para as mensagens mais recentes"
+            ${shouldShowJumpBar() ? "" : "hidden"}
+          >
+            <span id="jump-to-present-label">${jumpBarLabel()}</span>
+            <span class="jump-to-present-arrow" aria-hidden="true">↓</span>
+          </button>
+
           <div class="composer-area">
             ${stagedHtml}
             ${bannerHtml}
@@ -2597,7 +2671,7 @@ function renderChatStage(state) {
                 placeholder="${perms.send ? `Conversar em ${isDm ? `@${channel.name}` : `#${channel.name}`}` : "Você não tem permissão para enviar mensagens neste canal"}"
                 autocomplete="off"
               />
-              <button type="button" class="icon-btn" data-action="insert-slash-shrug" title="Inserir /shrug">¯\\_(ツ)_/¯</button>
+              ${perms.send ? `<button type="button" class="composer-gif-btn" data-action="open-gif-picker" data-target="chat" title="Enviar GIF" data-testid="composer-gif-btn">GIF</button>` : ""}
               <button type="button" class="icon-btn" data-action="open-emoji-picker" data-message-id="composer" title="Escolher Emoji">${Icons.smile}</button>
             </form>
             ${renderTypingIndicator(channel.id)}
@@ -3799,7 +3873,11 @@ function mountGifPicker(gp) {
           <div>
             <h2 id="gif-picker-title" style="font-size:18px;">Biblioteca de GIFs</h2>
             <div style="font-size:12px;color:var(--text-muted);">
-              Escolha uma animação para ${gp.target === "avatar" ? "o seu avatar" : gp.target === "guild-banner" ? "o banner do servidor" : "o seu banner"}
+              ${
+                gp.target === "chat" || gp.target === "call"
+                  ? "Escolha um GIF animado para enviar na conversa"
+                  : `Escolha uma animação para ${gp.target === "avatar" ? "o seu avatar" : gp.target === "guild-banner" ? "o banner do servidor" : "o seu banner"}`
+              }
             </div>
           </div>
           <button class="icon-btn" data-action="close-gif-picker" aria-label="Fechar">${Icons.close}</button>
@@ -4903,6 +4981,23 @@ function renderAccountSettingsPanel(me) {
       ${emailRow}
       ${passwordRow}
     </section>
+
+    <section class="settings-card" style="margin-top:16px;" data-testid="account-startup-card">
+      <div class="settings-card-head">
+        <div>
+          <h3>Inicialização do Sistema</h3>
+          <p>Inicie o ${escapeHtml(getAppName())} automaticamente quando o Windows ligar.</p>
+        </div>
+        <button
+          type="button"
+          class="btn ${NativeBridge.getOpenOnStartup() ? "btn-success" : "btn-secondary"} btn-sm"
+          data-action="toggle-open-on-startup"
+          data-testid="account-open-on-startup-toggle"
+        >
+          ${NativeBridge.getOpenOnStartup() ? "✓ Iniciar com o Windows (Ativo)" : "Ativar Iniciar com o Windows"}
+        </button>
+      </div>
+    </section>
   `;
 }
 
@@ -4973,7 +5068,7 @@ function renderSettingsOverlay(state) {
     panelHtml = `
       <h2 style="color:var(--header-primary);margin-bottom:6px;">Aparência</h2>
       <p style="font-size:13px;color:var(--text-muted);margin-bottom:16px;">
-        Escolha entre 10 temas predefinidos com aplicação imediata e persistência automática.
+        Escolha entre ${AVAILABLE_THEMES.length} temas predefinidos (incluindo o novo tema Kamui abissal) com aplicação imediata e persistência automática.
       </p>
       <div style="background:var(--bg-channels);padding:18px;border-radius:8px;display:flex;flex-direction:column;gap:20px;">
         <div>
@@ -5003,6 +5098,7 @@ function renderSettingsOverlay(state) {
             }).join("")}
           </div>
         </div>
+        ${s.theme === "kamui" ? renderKamuiAccentPicker() : ""}
         <div class="scale-settings">
           <div class="settings-slider">
             <div class="settings-slider-head">
@@ -5177,7 +5273,7 @@ function renderSettingsOverlay(state) {
           <button class="settings-nav-item ${tab === "profile" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="profile" data-testid="settings-tab-profile">Perfil</button>
           <button class="settings-nav-item ${tab === "activity" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="activity" data-testid="settings-tab-activity">Atividade</button>
           <div class="settings-section-label">Configurações do App</div>
-          <button class="settings-nav-item ${tab === "appearance" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="appearance" data-testid="settings-tab-appearance">Aparência (10 Temas)</button>
+          <button class="settings-nav-item ${tab === "appearance" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="appearance" data-testid="settings-tab-appearance">Aparência (${AVAILABLE_THEMES.length} Temas)</button>
           <button class="settings-nav-item ${tab === "voice" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="voice" data-testid="settings-tab-voice">Voz, Vídeo & Sons</button>
           <button class="settings-nav-item ${tab === "windows" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="windows" data-testid="settings-tab-windows">Windows & Memória</button>
           <div style="height:1px;background:var(--divider-subtle);margin:8px 0;"></div>
@@ -6036,10 +6132,68 @@ function bindFormEvents() {
     });
   }
 
-  // Message Composer Form
+  // Message Composer Form & Auto-Scroll / Auto-Focus on Channel/DM Open
+  const mainScroller = document.getElementById("messages-scroller");
+  const activeCh = store.getActiveChannel();
+  if (mainScroller && activeCh) {
+    const count = mainScroller.querySelectorAll(".message-row[data-message-id]").length;
+    const key = activeCh.id;
+    const channelChanged = mainScroller._seenKey !== key;
+    if (channelChanged) {
+      uiState.isScrolledUp = false;
+      uiState.newMessagesWhileScrolledUp = 0;
+      scrollChatToBottom(mainScroller);
+      requestAnimationFrame(() => {
+        const activeTag = document.activeElement?.tagName;
+        if (!uiState.activeModal && !uiState.settingsOverlay && activeTag !== "INPUT" && activeTag !== "TEXTAREA") {
+          document.getElementById("composer-text-input")?.focus();
+        }
+      });
+    } else if (mainScroller._seenCount !== count && !uiState.isScrolledUp) {
+      scrollChatToBottom(mainScroller);
+    }
+    mainScroller._seenKey = key;
+    mainScroller._seenCount = count;
+
+    if (!mainScroller._scrollBound) {
+      mainScroller._scrollBound = true;
+      // When message media (images, avatars, attachments) loads, keep view pinned to bottom if user hasn't scrolled up
+      mainScroller.addEventListener(
+        "load",
+        () => {
+          if (!uiState.isScrolledUp) scrollChatToBottom(mainScroller);
+        },
+        true
+      );
+      // One check per frame, and hover effects paused while the list moves
+      let scrollFrame = 0;
+      let scrollIdleTimer = null;
+      mainScroller.addEventListener(
+        "scroll",
+        () => {
+          if (!mainScroller.classList.contains("is-scrolling")) mainScroller.classList.add("is-scrolling");
+          clearTimeout(scrollIdleTimer);
+          scrollIdleTimer = setTimeout(() => mainScroller.classList.remove("is-scrolling"), 140);
+          if (scrollFrame) return;
+          scrollFrame = requestAnimationFrame(() => {
+            scrollFrame = 0;
+            const distFromBottom = mainScroller.scrollHeight - mainScroller.scrollTop - mainScroller.clientHeight;
+            const scrolledUp = distFromBottom > 120;
+            if (scrolledUp !== Boolean(uiState.isScrolledUp)) {
+              uiState.isScrolledUp = scrolledUp;
+              if (!scrolledUp) uiState.newMessagesWhileScrolledUp = 0;
+              syncJumpToPresentBar();
+            }
+          });
+        },
+        { passive: true }
+      );
+    }
+  }
+
   const composerForm = document.getElementById("message-composer-form");
   if (composerForm) {
-    composerForm.addEventListener("submit", async (e) => {
+    composerForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const input = document.getElementById("composer-text-input");
       const channel = store.getActiveChannel();
@@ -6051,12 +6205,15 @@ function bindFormEvents() {
       const attachment = uiState.stagedAttachment;
       uiState.replyingToMessageId = null;
       uiState.stagedAttachment = null;
+      uiState.isScrolledUp = false;
+      uiState.newMessagesWhileScrolledUp = 0;
       input.value = "";
 
-      await store.sendMessage(channel.id, text, { replyToId, attachment });
-      renderApp();
+      // Send optimistically without blocking typing or waiting for HTTP round-trip
+      store.sendMessage(channel.id, text, { replyToId, attachment });
       const scroller = document.getElementById("messages-scroller");
       if (scroller) scroller.scrollTop = scroller.scrollHeight;
+      document.getElementById("composer-text-input")?.focus();
     });
   }
 
@@ -6092,14 +6249,61 @@ function bindFormEvents() {
   bindPasteAttach(document.getElementById("composer-text-input"), "stagedAttachment");
   bindPasteAttach(document.querySelector("#call-chat-form input[name=message]"), "callStagedAttachment");
 
-  // "@" mentions: the people who can see the channel of each box
+  // "@" mentions: the people, @everyone/@all/@todos, and server roles in the channel
   const peopleOfChannel = (channelId) => {
     const st = store.getState();
     const dm = st.dms.find((d) => d.id === channelId);
-    const ids = dm
-      ? [dm.userId, st.auth.currentUserId]
-      : st.guilds.find((g) => g.channels.some((c) => c.id === channelId))?.memberIds || [];
-    return ids.map((id) => st.users[id]).filter(Boolean);
+    if (dm) {
+      return [dm.userId, st.auth.currentUserId].map((id) => st.users[id]).filter(Boolean);
+    }
+    const guild = st.guilds.find((g) => g.channels.some((c) => c.id === channelId));
+    if (!guild) return [];
+    const specialMentions = [
+      {
+        id: "mention_todos",
+        kind: "group",
+        username: "todos",
+        insertText: "todos",
+        displayName: "@todos",
+        subtitle: "Marcar todos os membros do servidor",
+        aliases: ["todos", "all", "everyone"]
+      },
+      {
+        id: "mention_all",
+        kind: "group",
+        username: "all",
+        insertText: "all",
+        displayName: "@all",
+        subtitle: "Marcar todos os membros do servidor",
+        aliases: ["all", "todos", "everyone"]
+      },
+      {
+        id: "mention_everyone",
+        kind: "group",
+        username: "everyone",
+        insertText: "everyone",
+        displayName: "@everyone",
+        subtitle: "Marcar todos os membros do servidor",
+        aliases: ["everyone", "all", "todos"]
+      }
+    ];
+    const roleMentions = (guild.roles || [])
+      .filter((r) => r && r.name && r.name !== "@everyone")
+      .map((r) => ({
+        id: `role_${r.id}`,
+        kind: "role",
+        username: r.name,
+        insertText: r.name,
+        displayName: r.name,
+        color: r.color || "#99aab5",
+        subtitle: "Cargo do servidor",
+        aliases: [r.name.toLowerCase()]
+      }));
+    const memberUsers = (guild.memberIds || [])
+      .map((id) => st.users[id])
+      .filter(Boolean)
+      .map((u) => ({ ...u, kind: "user" }));
+    return [...specialMentions, ...roleMentions, ...memberUsers];
   };
   const mentionAvatar = (u) => renderAvatar(u, "", false, "width:24px;height:24px;min-width:24px;font-size:10px;");
   attachMentionAutocomplete(document.getElementById("composer-text-input"), () => peopleOfChannel(store.getActiveChannel()?.id), mentionAvatar);
@@ -6910,9 +7114,11 @@ function bindFormEvents() {
       const count = scroller.querySelectorAll("[data-message-id]").length;
       const key = callChatForm.getAttribute("data-channel-id");
       const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
-      if (scroller.dataset.seenKey !== key || (Number(scroller.dataset.seenCount) !== count && nearBottom)) scroller.scrollTop = scroller.scrollHeight;
-      scroller.dataset.seenKey = key;
-      scroller.dataset.seenCount = count;
+      if (scroller._seenKey !== key || (scroller._seenCount !== count && nearBottom)) {
+        scrollChatToBottom(scroller);
+      }
+      scroller._seenKey = key;
+      scroller._seenCount = count;
     }
     callChatForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -7059,10 +7265,16 @@ function bindFormEvents() {
   }
   const memorySaverBox = document.getElementById("setting-memory-saver");
   if (memorySaverBox) {
-    memorySaverBox.addEventListener("change", () => {
+    memorySaverBox.addEventListener("change", async () => {
       const on = window.DiscordNative?.processUtils?.setMemorySaver?.(memorySaverBox.checked);
+      uiState.memorySaver = Boolean(on);
       memorySaverBox.checked = Boolean(on);
-      showToast(on ? "Economia de memória ligada." : "Economia de memória desligada: o app fica mais fluido.");
+      if (on) {
+        await NativeBridge.purgeMemory();
+      }
+      renderApp();
+      showToast(on ? "Economia de memória ligada (< 100 MB)." : "Economia de memória desligada: o app fica mais fluido.");
+      setTimeout(refreshMemoryUsageLabel, 500);
       setTimeout(refreshMemoryUsageLabel, 1500);
     });
   }
@@ -7753,23 +7965,42 @@ async function handleGlobalClick(e) {
       break;
     case "select-home":
       closeAllFloatingMenus();
+      uiState.isScrolledUp = false;
+      uiState.newMessagesWhileScrolledUp = 0;
       store.selectHome("friends");
       break;
     case "home-nav":
       closeAllFloatingMenus();
+      uiState.isScrolledUp = false;
+      uiState.newMessagesWhileScrolledUp = 0;
       store.selectHome(btn.getAttribute("data-section"));
       break;
     case "open-dm":
       closeAllFloatingMenus();
+      uiState.isScrolledUp = false;
+      uiState.newMessagesWhileScrolledUp = 0;
       store.selectHome("dm", btn.getAttribute("data-dm-id"));
+      requestAnimationFrame(() => {
+        scrollChatToBottom(document.getElementById("messages-scroller"));
+      });
       break;
     case "select-guild":
       closeAllFloatingMenus();
+      uiState.isScrolledUp = false;
+      uiState.newMessagesWhileScrolledUp = 0;
       store.selectGuild(btn.getAttribute("data-guild-id"));
+      requestAnimationFrame(() => {
+        scrollChatToBottom(document.getElementById("messages-scroller"));
+      });
       break;
     case "select-channel":
       closeAllFloatingMenus();
+      uiState.isScrolledUp = false;
+      uiState.newMessagesWhileScrolledUp = 0;
       store.selectChannel(btn.getAttribute("data-channel-id"));
+      requestAnimationFrame(() => {
+        scrollChatToBottom(document.getElementById("messages-scroller"));
+      });
       break;
     case "select-discovery":
       closeAllFloatingMenus();
@@ -8034,6 +8265,7 @@ async function handleGlobalClick(e) {
       showToast("Reproduzindo áudio de teste de saída!");
       break;
     case "open-gif-picker":
+      uiState.composerMenu = null;
       store.openGifPicker(btn.getAttribute("data-target") || "avatar");
       break;
     case "close-gif-picker":
@@ -8100,12 +8332,46 @@ async function handleGlobalClick(e) {
       await store.loadMoreGifs();
       break;
     case "pick-gif-item": {
-      if (store.getState().gifPicker.target === "guild-banner") {
+      const gifTarget = store.getState().gifPicker.target;
+      const gifUrl = btn.getAttribute("data-gif-large-url") || btn.getAttribute("data-gif-url");
+      const gifTitle = btn.getAttribute("data-gif-title") || "GIF";
+      if (gifTarget === "guild-banner") {
         const guild = store.getActiveGuild();
         store.closeGifPicker();
         if (!guild) break;
-        const res = await store.updateGuild(guild.id, { bannerUrl: btn.getAttribute("data-gif-large-url") || btn.getAttribute("data-gif-url") });
+        const res = await store.updateGuild(guild.id, { bannerUrl: gifUrl });
         showToast(res.ok ? "GIF aplicado ao banner do servidor!" : res.error || "Não foi possível salvar o banner.");
+        break;
+      }
+      if (gifTarget === "chat" || gifTarget === "call") {
+        store.closeGifPicker();
+        uiState.composerMenu = null;
+        const chId =
+          gifTarget === "call"
+            ? document.getElementById("call-chat-form")?.getAttribute("data-channel-id") || store.getState().voice.connectedChannelId
+            : store.getActiveChannel()?.id;
+        if (!chId) break;
+        const replyToId = gifTarget === "call" ? uiState.callReplyToId : uiState.replyingToMessageId;
+        if (gifTarget === "call") uiState.callReplyToId = null;
+        else {
+          uiState.replyingToMessageId = null;
+          uiState.isScrolledUp = false;
+          uiState.newMessagesWhileScrolledUp = 0;
+        }
+        store.sendMessage(chId, "", {
+          replyToId,
+          attachment: {
+            id: `gif_${Date.now()}`,
+            name: `${gifTitle}.gif`,
+            size: "GIF",
+            url: gifUrl,
+            isImage: true,
+            isGif: true,
+            spoiler: false
+          }
+        });
+        const scroller = document.getElementById(gifTarget === "call" ? "call-chat-scroller" : "messages-scroller");
+        if (scroller) scroller.scrollTop = scroller.scrollHeight;
         break;
       }
       store.selectGif(btn.getAttribute("data-gif-url"));
@@ -8495,6 +8761,10 @@ async function handleGlobalClick(e) {
     case "set-theme":
       await store.updateSetting("theme", btn.getAttribute("data-theme"));
       break;
+    case "set-kamui-accent":
+      setKamuiAccent(btn.getAttribute("data-color"));
+      renderApp();
+      break;
     case "set-density":
       await store.updateSetting("messageDisplay", btn.getAttribute("data-density"));
       break;
@@ -8521,34 +8791,76 @@ async function handleGlobalClick(e) {
     case "open-emoji-picker": {
       e.stopPropagation();
       const msgId = btn.getAttribute("data-message-id");
-      const isSame = uiState.emojiPickerForMessageId === msgId;
-      closeAllFloatingMenus("emojiPicker");
+      const currentTarget = uiState.emojiPickerForMessageId || emojiPickerTarget();
+      const isSame = currentTarget === msgId && isEmojiPickerOpen();
+      const closedOthers = closeAllFloatingMenus("emojiPicker");
       uiState.emojiPickerForMessageId = isSame ? null : msgId;
       // Opened from the message's right-click menu the toolbar button is hidden: anchor at the message
       const r = (btn.offsetParent ? btn : btn.closest("[data-message-id]") || btn).getBoundingClientRect();
       uiState.emojiPickerAnchor = { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
-      renderApp();
+      if (isSame) {
+        syncEmojiPicker(null);
+        renderApp();
+      } else if (closedOthers) {
+        renderApp();
+      } else {
+        syncEmojiPicker(uiState.emojiPickerForMessageId, uiState.emojiPickerAnchor);
+      }
       break;
     }
     case "select-emoji": {
       const target = btn.getAttribute("data-target") || btn.closest("[data-emoji-target]")?.getAttribute("data-emoji-target");
       const emoji = btn.getAttribute("data-emoji");
-      uiState.emojiPickerForMessageId = null;
       recordEmojiUse(emoji);
-      if (target === "composer") {
-        const inp = document.getElementById("composer-text-input");
+      if (target === "composer" || target === "call-composer") {
+        const inp =
+          target === "call-composer"
+            ? document.querySelector("#call-chat-form input[name=message]")
+            : document.getElementById("composer-text-input");
         if (inp) {
-          // Inserted where the cursor is, not always at the end
+          // Inserted where the cursor is, keeping the emoji picker open so the user can click multiple emojis
           const start = inp.selectionStart ?? inp.value.length;
           const end = inp.selectionEnd ?? inp.value.length;
           inp.value = inp.value.slice(0, start) + emoji + inp.value.slice(end);
           inp.focus();
           inp.setSelectionRange(start + emoji.length, start + emoji.length);
         }
-      } else {
-        const msgChannelId = channelIdOfMessage(target);
-        if (msgChannelId) await store.toggleReaction(msgChannelId, target, emoji);
+        break;
       }
+      uiState.emojiPickerForMessageId = null;
+      const msgChannelId = channelIdOfMessage(target);
+      if (msgChannelId) await store.toggleReaction(msgChannelId, target, emoji);
+      renderApp();
+      break;
+    }
+    case "jump-to-message": {
+      const targetId = btn.getAttribute("data-target-id");
+      if (targetId) jumpToMessage(targetId, Boolean(btn.closest(".call-chat")));
+      break;
+    }
+    case "jump-to-present": {
+      uiState.isScrolledUp = false;
+      uiState.newMessagesWhileScrolledUp = 0;
+      syncJumpToPresentBar();
+      const scroller = document.getElementById("messages-scroller");
+      if (scroller) {
+        const dist = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+        scroller.scrollTo({
+          top: scroller.scrollHeight,
+          behavior: dist <= 1400 ? "smooth" : "instant"
+        });
+      }
+      document.getElementById("composer-text-input")?.focus();
+      break;
+    }
+    case "toggle-open-on-startup": {
+      const next = !NativeBridge.getOpenOnStartup();
+      NativeBridge.setOpenOnStartup(next);
+      showToast(
+        next
+          ? `${getAppName()} configurado para iniciar automaticamente com o Windows.`
+          : "Inicialização automática com o Windows desativada."
+      );
       renderApp();
       break;
     }
@@ -8660,6 +8972,17 @@ async function handleGlobalClick(e) {
 }
 
 document.addEventListener("click", handleGlobalClick);
+
+function scrollChatToBottom(scroller) {
+  if (!scroller) return;
+  scroller.scrollTop = scroller.scrollHeight;
+  requestAnimationFrame(() => {
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    requestAnimationFrame(() => {
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    });
+  });
+}
 
 function channelIdOrFallback(ch) {
   return ch ? ch.id : "c_general";
@@ -9380,8 +9703,14 @@ NativeBridge.subscribeIpc("SYSTEM_TRAY_OPEN_VOICE_SETTINGS", () => {
   renderApp();
 });
 
-// Checks the server for a newer version; on startup only speaks up when there is one
-async function checkForUpdates({ quiet = true } = {}) {
+NativeBridge.subscribeIpc("MEMORY_SAVER_CHANGED", (enabled) => {
+  uiState.memorySaver = Boolean(enabled);
+  renderApp();
+  setTimeout(refreshMemoryUsageLabel, 600);
+});
+
+// Checks the server for a newer version; on startup immediately notifies the user when there is one
+async function checkForUpdates({ quiet = true, startup = false } = {}) {
   if (!window.DiscordNative?.app?.checkForUpdates) return;
   uiState.checkingUpdates = true;
   if (!quiet) renderApp();
@@ -9389,7 +9718,13 @@ async function checkForUpdates({ quiet = true } = {}) {
   uiState.checkingUpdates = false;
   // A failed background check keeps what an earlier one found
   if (info?.ok || !quiet || !uiState.updateInfo?.available) uiState.updateInfo = info || { ok: false, error: "Não foi possível verificar." };
-  if (!quiet && !info?.available) showToast(info?.ok ? "Você já está na versão mais recente." : uiState.updateInfo.error);
+  if (info?.available && (startup || !quiet) && uiState.notifiedUpdateVersion !== info.latest) {
+    uiState.notifiedUpdateVersion = info.latest;
+    uiState.updateBannerDismissed = null;
+    showToast(`🚀 Nova atualização disponível (v${info.latest})! Clique em "Atualizar agora" no topo da tela.`);
+  } else if (!quiet && !info?.available) {
+    showToast(info?.ok ? "Você já está na versão mais recente." : uiState.updateInfo.error);
+  }
   renderApp();
 }
 
@@ -9436,11 +9771,171 @@ NativeBridge.subscribeIpc("CHECK_FOR_UPDATES", () => {
   uiState.settingsOverlay = { type: "user", tab: "windows" };
   renderApp();
 });
-// Checks on its own: soon after opening, then every 30 minutes
-setTimeout(() => checkForUpdates({ quiet: true }), 4000);
+// Checks immediately upon opening the app, then every 30 minutes
+checkForUpdates({ quiet: true, startup: true });
 setInterval(() => {
-  if (!uiState.updatingApp) checkForUpdates({ quiet: true });
+  if (!uiState.updatingApp) checkForUpdates({ quiet: true, startup: true });
 }, 30 * 60 * 1000);
+
+let replyHighlightTimer = null;
+
+// The "new messages" pill only shows up while scrolled up AND after a good
+// number of messages arrived (a couple of new ones is not worth a button)
+const JUMP_BAR_MIN_NEW_MESSAGES = 8;
+function shouldShowJumpBar() {
+  return Boolean(uiState.isScrolledUp) && Number(uiState.newMessagesWhileScrolledUp || 0) >= JUMP_BAR_MIN_NEW_MESSAGES;
+}
+function jumpBarLabel() {
+  const count = Number(uiState.newMessagesWhileScrolledUp || 0);
+  return `${count > 99 ? "99+" : count} novas`;
+}
+function syncJumpToPresentBar() {
+  const bar = document.getElementById("jump-to-present-bar");
+  const label = document.getElementById("jump-to-present-label");
+  if (!bar || !label) return;
+  if (!shouldShowJumpBar()) {
+    bar.setAttribute("hidden", "");
+    return;
+  }
+  label.textContent = jumpBarLabel();
+  bar.removeAttribute("hidden");
+}
+
+// Kamui: the accent color (crimson by default) can be any color the user picks.
+// Saved on this PC and applied as --kamui-accent on <html>.
+const KAMUI_ACCENT_STORAGE_KEY = "huddle.kamuiAccent";
+const KAMUI_DEFAULT_ACCENT = "#e11d48";
+const KAMUI_ACCENT_PRESETS = [
+  { color: "#e11d48", name: "Carmesim" },
+  { color: "#ef4444", name: "Vermelho" },
+  { color: "#f97316", name: "Laranja" },
+  { color: "#eab308", name: "Dourado" },
+  { color: "#22c55e", name: "Verde" },
+  { color: "#14b8a6", name: "Turquesa" },
+  { color: "#06b6d4", name: "Ciano" },
+  { color: "#3b82f6", name: "Azul" },
+  { color: "#6366f1", name: "Índigo" },
+  { color: "#8b5cf6", name: "Roxo" },
+  { color: "#d946ef", name: "Magenta" },
+  { color: "#f8fafc", name: "Branco" }
+];
+function normalizeHexColor(value) {
+  const v = String(value || "").trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(v)) return v;
+  if (/^#[0-9a-f]{3}$/.test(v)) return `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}`;
+  return null;
+}
+function getKamuiAccent() {
+  try {
+    return normalizeHexColor(localStorage.getItem(KAMUI_ACCENT_STORAGE_KEY)) || KAMUI_DEFAULT_ACCENT;
+  } catch (_) {
+    return KAMUI_DEFAULT_ACCENT;
+  }
+}
+function applyKamuiAccent(color) {
+  document.documentElement.style.setProperty("--kamui-accent", normalizeHexColor(color) || KAMUI_DEFAULT_ACCENT);
+}
+function setKamuiAccent(color, { persist = true } = {}) {
+  const hex = normalizeHexColor(color);
+  if (!hex) return;
+  applyKamuiAccent(hex);
+  if (persist) {
+    try {
+      localStorage.setItem(KAMUI_ACCENT_STORAGE_KEY, hex);
+    } catch (_) {}
+  }
+}
+function renderKamuiAccentPicker() {
+  const current = getKamuiAccent();
+  return `
+    <div class="kamui-accent-picker" data-testid="kamui-accent-picker">
+      <div class="form-label" style="margin-bottom:4px;">Cor de destaque do Kamui</div>
+      <p class="kamui-accent-hint">Troque o carmesim por qualquer cor: botões, seleção, bordas e menções usam essa cor.</p>
+      <div class="kamui-accent-row">
+        ${KAMUI_ACCENT_PRESETS.map(
+          (p) => `<button type="button" class="kamui-accent-swatch ${p.color === current ? "active" : ""}" data-action="set-kamui-accent" data-color="${p.color}" title="${escapeHtml(p.name)}" aria-label="${escapeHtml(p.name)}" style="--swatch:${p.color};"></button>`
+        ).join("")}
+        <label class="kamui-accent-custom" title="Escolher qualquer cor">
+          <input type="color" id="kamui-accent-input" value="${current}" aria-label="Escolher cor personalizada" />
+          <span>Personalizada</span>
+        </label>
+        <code class="kamui-accent-hex" id="kamui-accent-hex">${current.toUpperCase()}</code>
+        ${current !== KAMUI_DEFAULT_ACCENT ? `<button type="button" class="link-btn" data-action="set-kamui-accent" data-color="${KAMUI_DEFAULT_ACCENT}">Restaurar padrão</button>` : ""}
+      </div>
+    </div>
+  `;
+}
+applyKamuiAccent(getKamuiAccent());
+// Live preview while dragging in the color picker; saved when it closes
+document.addEventListener("input", (e) => {
+  if (e.target?.id !== "kamui-accent-input") return;
+  setKamuiAccent(e.target.value, { persist: false });
+  const hex = document.getElementById("kamui-accent-hex");
+  if (hex) hex.textContent = String(e.target.value).toUpperCase();
+});
+document.addEventListener("change", (e) => {
+  if (e.target?.id !== "kamui-accent-input") return;
+  setKamuiAccent(e.target.value);
+  renderApp();
+});
+
+function jumpToMessage(targetId, inCallChat = false) {
+  const scroller = document.getElementById(inCallChat ? "call-chat-scroller" : "messages-scroller");
+  const selector = `[data-message-id="${CSS.escape(targetId)}"]`;
+  const targetEl = (scroller ? scroller.querySelector(selector) : null) || document.querySelector(selector);
+  if (!targetEl) {
+    showToast("A mensagem original não foi encontrada neste canal.");
+    return;
+  }
+  const container = scroller || targetEl.closest(".messages-scroller, .call-chat-messages");
+  if (container) {
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = targetEl.getBoundingClientRect();
+    const targetScrollTop =
+      container.scrollTop + (targetRect.top - containerRect.top) - container.clientHeight / 2 + targetRect.height / 2;
+    const distance = Math.abs(container.scrollTop - targetScrollTop);
+    // Smooth animation when nearby (<= 1100px), instant cut when far away
+    container.scrollTo({
+      top: Math.max(0, targetScrollTop),
+      behavior: distance <= 1100 ? "smooth" : "instant"
+    });
+  } else {
+    targetEl.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
+  uiState.highlightedMessageId = targetId;
+  document.querySelectorAll(".reply-jump-highlight").forEach((el) => el.classList.remove("reply-jump-highlight"));
+  // Force reflow so clicking the same reply preview again restarts the 3s animation
+  void targetEl.offsetWidth;
+  targetEl.classList.add("reply-jump-highlight");
+  clearTimeout(replyHighlightTimer);
+  replyHighlightTimer = setTimeout(() => {
+    if (uiState.highlightedMessageId === targetId) uiState.highlightedMessageId = null;
+    targetEl.classList.remove("reply-jump-highlight");
+  }, 3000);
+}
+
+store.onChannelMessageCreated = (channelId, msg) => {
+  const active = store.getActiveChannel();
+  const callChatChId = document.getElementById("call-chat-form")?.getAttribute("data-channel-id");
+  const isMe = msg?.authorId === store.getState().auth.currentUserId;
+  if (active && active.id === channelId) {
+    if (!isMe && uiState.isScrolledUp) {
+      uiState.newMessagesWhileScrolledUp = Number(uiState.newMessagesWhileScrolledUp || 0) + 1;
+      syncJumpToPresentBar();
+    } else {
+      uiState.isScrolledUp = false;
+      uiState.newMessagesWhileScrolledUp = 0;
+      syncJumpToPresentBar();
+      const scroller = document.getElementById("messages-scroller");
+      scrollChatToBottom(scroller);
+    }
+  }
+  if (callChatChId === channelId) {
+    const callScroller = document.getElementById("call-chat-scroller");
+    scrollChatToBottom(callScroller);
+  }
+};
 
 // Game covers come from the Steam CDN; if one fails, the card keeps its initials
 document.addEventListener(
@@ -9507,5 +10002,6 @@ window.__DISCORD_UI_STATE__ = uiState;
 
 window.addEventListener("DOMContentLoaded", async () => {
   renderApp();
+  if (document.getElementById("app")?.childElementCount) window.DiscordNative?.app?.rendererReady?.();
   await store.init();
 });

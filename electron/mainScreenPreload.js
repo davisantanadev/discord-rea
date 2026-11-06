@@ -18,6 +18,8 @@ const DiscordNative = {
     release: process.getSystemVersion ? process.getSystemVersion() : "10.0.26200"
   },
   app: {
+    // Sent once the first screen is drawn (a white window never sends it)
+    rendererReady: () => ipcRenderer.send("ECO_RENDERER_READY"),
     getReleaseChannel: () => ipcRenderer.sendSync("DISCORD_APP_GET_RELEASE_CHANNEL_SYNC"),
     getVersion: () => ipcRenderer.sendSync("DISCORD_APP_GET_HOST_VERSION_SYNC"),
     getBuildNumber: () => 348291,
@@ -103,7 +105,15 @@ const DiscordNative = {
   },
   processUtils: {
     getMemorySaver: () => ipcRenderer.sendSync("DISCORD_MEMORY_SAVER_GET_SYNC"),
-    setMemorySaver: (enabled) => ipcRenderer.sendSync("DISCORD_MEMORY_SAVER_SET_SYNC", Boolean(enabled)),
+    setMemorySaver: (enabled) => {
+      if (enabled) {
+        try {
+          webFrame.clearCache();
+          if (typeof window.gc === "function") window.gc();
+        } catch (_) {}
+      }
+      return ipcRenderer.sendSync("DISCORD_MEMORY_SAVER_SET_SYNC", Boolean(enabled));
+    },
     purgeMemory: async () => {
       try {
         webFrame.clearCache();
@@ -139,6 +149,13 @@ const DiscordNative = {
     }
   }
 };
+
+ipcRenderer.on("DISCORD_MEMORY_SAVER_PURGE", () => {
+  try {
+    webFrame.clearCache();
+    if (typeof window.gc === "function") window.gc();
+  } catch (_) {}
+});
 
 contextBridge.exposeInMainWorld("DiscordNative", DiscordNative);
 
