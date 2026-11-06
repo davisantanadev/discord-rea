@@ -2140,6 +2140,48 @@ function renderCallStage(state, ch) {
 // the one being called pulsing with a soft white aura while it rings, and the
 // controls under them. Also shows when the other person is waiting in the call
 // for me (with "Entrar na chamada").
+// A screen share inside the DM call: a card beside the avatars, or (focused)
+// filling the chat area with "Voltar" and full screen
+function dmStreamCard(state, userId, focused) {
+  const isMe = userId === state.auth.currentUserId;
+  const user = state.users[userId] || { displayName: "Usuário" };
+  const watching = !uiState.stoppedWatching[userId];
+  const share = Object.values(state.screenShares || {}).find((s) => s.userId === userId);
+  const source = isMe ? state.voice.screenShareSourceName : share?.sourceName;
+  let media;
+  if (!watching) {
+    media = `<div class="dm-stream-paused"><button type="button" class="btn btn-primary btn-sm" data-action="watch-stream-popup" data-user-id="${escapeHtml(userId)}">${isMe ? "Mostrar prévia" : "Assistir"}</button></div>`;
+  } else if (isMe && ScreenShare.getStream()) {
+    media = `<div class="screenshare-video-slot call-tile-stream" data-share-video-slot></div>`;
+  } else if (!isMe && Voice.getRemoteVideo(userId, "screen")) {
+    media = `<div class="call-tile-stream" data-remote-video="${escapeHtml(userId)}:screen" data-keep-children data-testid="screenshare-remote-slot"></div>`;
+  } else {
+    media = `<div class="call-tile-waiting">Carregando a transmissão...</div>`;
+  }
+  const stopBtn = isMe
+    ? `<button type="button" class="call-tile-action danger" data-action="stop-screenshare" data-testid="dm-stop-share-btn">Parar</button>`
+    : watching
+      ? `<button type="button" class="call-tile-action" data-action="stop-watching-stream" data-user-id="${escapeHtml(userId)}" data-testid="dm-stop-watching-btn">Parar de assistir</button>`
+      : "";
+  const focusBtns = focused
+    ? `<button type="button" class="call-tile-action" data-action="toggle-call-fullscreen" data-testid="dm-stream-fullscreen-btn">${document.fullscreenElement ? FULLSCREEN_EXIT_ICON : FULLSCREEN_ICON}<span>${document.fullscreenElement ? "Sair da tela cheia" : "Tela cheia"}</span></button>
+       <button type="button" class="call-tile-action" data-action="exit-dm-stream" data-testid="dm-stream-exit-btn">${Icons.close}<span>Voltar</span></button>`
+    : "";
+  const stats = focused
+    ? `<span class="stream-popup-stats" data-testid="stream-stats-overlay"><strong data-share-stat="capturedFps">—</strong> FPS · <strong data-share-stat="resolution">—</strong></span>`
+    : "";
+  return `
+    <div class="dm-stream-card ${focused ? "focused" : ""}" ${focused ? "" : `data-action="focus-dm-stream"`} data-user-id="${escapeHtml(userId)}" data-testid="dm-stream-card" title="${focused ? "" : "Clique para ampliar"}" style="--stream-ar:${Number(uiState.streamAspect[userId]) || 16 / 9};">
+      ${media}
+      <span class="call-tile-live">AO VIVO</span>
+      <div class="dm-stream-footer">
+        <span class="call-tile-name">${escapeHtml(user.displayName)}${source ? ` · ${escapeHtml(source)}` : ""}</span>
+        ${stats}
+      </div>
+      <div class="call-tile-actions">${stopBtn}${focusBtns}</div>
+    </div>`;
+}
+
 function renderDmCallPanel(state, channel) {
   const v = state.voice;
   const dm = state.dms.find((d) => d.id === channel.id);
@@ -2147,7 +2189,8 @@ function renderDmCallPanel(state, channel) {
   const me = store.getCurrentUser();
   if (!peer || !me) return "";
   const inCall = v.connectedChannelId === channel.id && Boolean(v.dmCall);
-  const peerWaiting = !inCall && store.roomUserIds(channel.id).includes(peer.id);
+  // (not right after I hung up: they are only on their way out)
+  const peerWaiting = !inCall && store.dismissedCallChannelId !== channel.id && store.roomUserIds(channel.id).includes(peer.id);
   if (!inCall && !peerWaiting) return "";
 
   const status = inCall ? v.dmCall.status : "incoming";
@@ -2189,7 +2232,18 @@ function renderDmCallPanel(state, channel) {
         <button class="btn btn-success dm-call-join" data-action="start-dm-call" data-channel-id="${escapeHtml(channel.id)}" data-testid="dm-call-join-btn">${Icons.phone}<span>Entrar na chamada</span></button>
       </div>`;
 
-  const collapsed = uiState.dmCallCollapsed;
+  // Screen shares in this call show as cards next to the avatars (no floating
+  // window here); a click enlarges one over the chat, "Voltar" returns
+  const sharers = [];
+  if (inCall && status === "connected") {
+    if (v.screenShareEnabled) sharers.push(me.id);
+    if (channelShares(state, channel.id).some((s) => s.userId === peer.id)) sharers.push(peer.id);
+  }
+  if (uiState.dmStreamFocus && !sharers.includes(uiState.dmStreamFocus)) uiState.dmStreamFocus = null;
+  const focusId = uiState.dmStreamFocus;
+  const streamCards = sharers.filter((id) => !focusId || id === focusId).map((id) => dmStreamCard(state, id, id === focusId)).join("");
+
+  const collapsed = uiState.dmCallCollapsed && !focusId;
   const toggle = `<button type="button" class="dm-call-collapse" data-action="toggle-dm-call-panel" title="${collapsed ? "Abrir a chamada" : "Recolher a chamada"}" aria-label="${collapsed ? "Abrir a chamada" : "Recolher a chamada"}" aria-expanded="${collapsed ? "false" : "true"}" data-testid="dm-call-collapse-btn">${Icons.chevronDown}</button>`;
 
   // Collapsed: one slim bar with the people, the status and hang up / join
@@ -2208,17 +2262,30 @@ function renderDmCallPanel(state, channel) {
                <button class="call-ctrl leave small" data-action="leave-voice" title="${status === "connected" ? "Desligar" : "Cancelar chamada"}" data-testid="dm-call-hangup-btn">${Icons.phoneOff}</button>`
             : `<button class="btn btn-success btn-sm dm-call-join" data-action="start-dm-call" data-channel-id="${escapeHtml(channel.id)}" data-testid="dm-call-join-btn">${Icons.phone}<span>Entrar</span></button>`
         }
+        ${sharers.length ? `<span class="call-tile-live dm-mini-live">AO VIVO</span>` : ""}
         ${toggle}
       </div>
     `;
   }
 
+  if (focusId) {
+    return `
+      <div class="dm-call-panel stream-focus" data-testid="dm-call-panel" data-status="${status}">
+        <div class="dm-call-people">${streamCards}</div>
+        ${controls}
+      </div>
+    `;
+  }
+
+  // With a stream the panel needs room for the card
+  const height = sharers.length ? Math.max(uiState.dmCallHeight, 340) : uiState.dmCallHeight;
   return `
-    <div class="dm-call-panel" data-testid="dm-call-panel" data-status="${status}" style="height:${uiState.dmCallHeight}px;">
+    <div class="dm-call-panel ${sharers.length ? "has-stream" : ""}" data-testid="dm-call-panel" data-status="${status}" style="height:${height}px;">
       ${toggle}
       <div class="dm-call-people">
         ${person(me, meHere)}
         ${person(peer, peerHere, { calling: status === "ringing" || status === "waiting" })}
+        ${streamCards}
       </div>
       ${statusText ? `<div class="dm-call-status" data-testid="dm-call-status">${statusText}</div>` : ""}
       ${controls}
@@ -2581,13 +2648,19 @@ function renderChatStage(state) {
   // The attached file shows above (works together with a reply)
   const stagedHtml = renderStagedAttachmentBanner(uiState.stagedAttachment, "clear-attachment");
 
+  // In a DM, the other person's photo instead of "@" (header and the top of the chat)
+  const dmPeerUser = isDm ? state.users[state.dms.find((d) => d.id === channel.id)?.userId] : null;
   return `
     <section class="main-stage" data-testid="chat-stage">
       <header class="stage-header">
         <div class="stage-header-left">
-          <span style="color:var(--text-muted);display:inline-flex;">
+          ${
+            dmPeerUser
+              ? `<span class="dm-header-avatar" data-action="open-user-popout" data-user-id="${escapeHtml(dmPeerUser.id)}" title="Ver perfil" data-testid="dm-header-avatar">${renderAvatar(dmPeerUser, "", true, "width:24px;height:24px;min-width:24px;font-size:10px;")}</span>`
+              : `<span style="color:var(--text-muted);display:inline-flex;">
             ${isDm ? `@` : channel.type === "announcement" ? Icons.megaphone : Icons.hash}
-          </span>
+          </span>`
+          }
           <span class="stage-title" data-testid="active-channel-title">${escapeHtml(channel.name)}</span>
           ${
             channel.topic
@@ -2635,15 +2708,19 @@ function renderChatStage(state) {
       </header>
 
       ${isDm ? renderDmCallPanel(state, channel) : ""}
-      ${renderScreenShareBannerAndStage(state)}
+      ${isDm && state.voice.dmCall && state.voice.connectedChannelId === channel.id ? "" : renderScreenShareBannerAndStage(state)}
 
       <div class="stage-content-split">
         <div class="chat-column">
           <div class="messages-scroller" id="messages-scroller" data-testid="messages-scroller">
             <div class="channel-welcome">
-              <div class="channel-welcome-icon">
+              ${
+                dmPeerUser
+                  ? `<div class="channel-welcome-avatar" data-action="open-user-popout" data-user-id="${escapeHtml(dmPeerUser.id)}" title="Ver perfil" data-testid="dm-welcome-avatar">${renderAvatar(dmPeerUser, "", false, "width:80px;height:80px;min-width:80px;font-size:30px;")}</div>`
+                  : `<div class="channel-welcome-icon">
                 ${isDm ? `@` : Icons.hash}
-              </div>
+              </div>`
+              }
               <h1>${isDm ? escapeHtml(channel.name) : `Bem-vindo(a) a #${escapeHtml(channel.name)}!`}</h1>
               <p>${escapeHtml(channel.topic || `Este é o começo do canal #${channel.name}.`)}</p>
             </div>
@@ -5961,6 +6038,9 @@ function setShareStat(key, value) {
 ScreenShare.onBlackCapture = () => {
   showToast("Sua transmissão parece estar preta. Tente compartilhar a tela inteira em vez da janela (ou o contrário).");
 };
+ScreenShare.onAudioUnavailable = () => {
+  showToast("Transmitindo sem o som do PC: neste Windows o som da call iria junto e todos ouviriam a própria voz de volta.");
+};
 
 // A stream on screen that never produced a picture: asks the sharer to resend it
 const streamsWithoutPicture = new Map();
@@ -5997,13 +6077,15 @@ document.addEventListener("change", (e) => {
 // Live numbers on the stats overlay, updated in place (no re-render)
 setInterval(async () => {
   nudgeStreamsWithoutPicture();
-  if (document.fullscreenElement && !document.querySelector(".call-stage")) document.exitFullscreen().catch(() => {});
+  if (document.fullscreenElement && !document.querySelector(".call-stage, .dm-call-panel.stream-focus")) document.exitFullscreen().catch(() => {});
   if (ScreenShare.getStream()) {
     const stats = ScreenShare.getStats();
     setShareStat("capturedFps", stats.capturedFps || "—");
     setShareStat("resolution", stats.resolution || "—");
     const out = await Voice.getOutboundVideoStats("screen");
     setShareStat("sent", out ? `${out.width}x${out.height} @ ${out.fps}` : "—");
+    // In a call, what actually goes out (the preview only counts while it is on screen)
+    if (out?.fps) setShareStat("capturedFps", out.fps);
     return;
   }
   const slot = document.querySelector('[data-remote-video$=":screen"]');
@@ -8245,7 +8327,12 @@ async function handleGlobalClick(e) {
         includeAudio: uiState.screenShareAudio
       });
       if (res.ok) {
-        showToast(`Transmitindo "${srcName}" ao vivo!`);
+        // Without the GPU the picture is encoded on the CPU: choppy at 60/120 FPS
+        showToast(
+          NativeBridge.getGpuAcceleration()
+            ? `Transmitindo "${srcName}" ao vivo!`
+            : `Transmitindo "${srcName}". A aceleração de hardware está desligada: o vídeo pode travar. Ligue em Configurações > Windows & Memória.`
+        );
         renderApp();
       } else {
         showToast(res.error || "Falha ao iniciar captura de tela.");
@@ -8574,6 +8661,16 @@ async function handleGlobalClick(e) {
       e.stopPropagation();
       await store.deleteChannel(state.navigation.activeGuildId, btn.getAttribute("data-channel-id"));
       showToast("Canal excluído.");
+      break;
+    case "focus-dm-stream":
+      uiState.dmStreamFocus = btn.getAttribute("data-user-id");
+      renderApp();
+      break;
+    case "exit-dm-stream":
+      e.stopPropagation();
+      uiState.dmStreamFocus = null;
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      renderApp();
       break;
     case "toggle-dm-call-panel":
       uiState.dmCallCollapsed = !uiState.dmCallCollapsed;
@@ -9593,6 +9690,11 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (uiState.mediaViewer) {
       uiState.mediaViewer = null;
+      renderApp();
+      return;
+    }
+    if (uiState.dmStreamFocus && !document.fullscreenElement) {
+      uiState.dmStreamFocus = null;
       renderApp();
       return;
     }

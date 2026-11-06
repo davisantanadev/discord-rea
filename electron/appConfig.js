@@ -8,6 +8,7 @@
 //   REQUIRE_VERIFIED_EMAIL   "1" to block login until the e-mail is confirmed
 //   SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY   Supabase project used to e-mail verification codes
 //   GIPHY_API_KEY            enables the GIF library (otherwise it falls back to offline GIFs)
+//   KLIPY_API_KEY            adds KLIPY GIFs to the same library
 //   TURN_URLS / TURN_SECRET  TURN relay for calls behind strict NATs (comma-separated
 //                            turn: URLs + coturn's static-auth-secret; server side only)
 // The Supabase publishable key is public by design and lives in app.config.json.
@@ -58,6 +59,7 @@ function loadAppConfig() {
     publicUrl,
     invitePath,
     giphyApiKey: env.GIPHY_API_KEY || file.giphyApiKey || "",
+    klipyApiKey: env.KLIPY_API_KEY || file.klipyApiKey || "",
     requireVerifiedEmail: env.REQUIRE_VERIFIED_EMAIL ? env.REQUIRE_VERIFIED_EMAIL === "1" : Boolean(file.requireVerifiedEmail),
     turn: {
       urls: env.TURN_URLS ? env.TURN_URLS.split(",").map((u) => u.trim()).filter(Boolean) : file.turn?.urls || [],

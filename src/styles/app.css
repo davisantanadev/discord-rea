@@ -7791,3 +7791,139 @@ html[data-kamui-lines="off"] .app-root[data-theme="kamui"] {
   box-shadow: none;
   background: repeating-linear-gradient(45deg, #000 0 3px, #1a1a1f 3px 5px);
 }
+
+/* Screen share inside a DM call: a card beside the avatars; focused, it fills
+   the chat area (and the screen in full screen) */
+.dm-call-panel.has-stream .dm-call-people {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  justify-content: center;
+}
+.dm-stream-card {
+  position: relative;
+  height: 100%;
+  max-height: 100%;
+  max-width: min(100%, 560px);
+  aspect-ratio: var(--stream-ar, 16 / 9);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #111214;
+  cursor: pointer;
+  flex-shrink: 1;
+  outline: 2px solid transparent;
+  transition: outline-color 0.15s ease;
+}
+.dm-stream-card:not(.focused):hover {
+  outline-color: var(--brand-500, #5865f2);
+}
+.dm-stream-card .call-tile-stream,
+.dm-stream-card .call-tile-waiting,
+.dm-stream-card .dm-stream-paused {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.dm-stream-card video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+.dm-stream-card .call-tile-live {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+}
+.dm-stream-footer {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  max-width: calc(100% - 16px);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 12px;
+  pointer-events: none;
+}
+.dm-stream-footer .call-tile-name {
+  opacity: 1;
+  max-width: none;
+  padding: 0;
+  background: none;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dm-stream-card .call-tile-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.dm-stream-card:hover .call-tile-actions,
+.dm-stream-card.focused .call-tile-actions {
+  opacity: 1;
+}
+.dm-stream-card .call-tile-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.dm-stream-card .call-tile-action svg {
+  width: 16px;
+  height: 16px;
+}
+.dm-call-panel.stream-focus {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  padding: 12px 16px;
+  justify-content: stretch;
+}
+.dm-call-panel.stream-focus .dm-call-people {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  justify-content: center;
+}
+.dm-call-panel.stream-focus .dm-stream-card {
+  max-width: 100%;
+  cursor: default;
+}
+.main-stage:has(.dm-call-panel.stream-focus) .stage-content-split {
+  display: none;
+}
+body.call-fullscreen .dm-call-panel.stream-focus {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+}
+.dm-mini-live {
+  position: static;
+  margin-right: 4px;
+}
+
+/* DM: the other person's photo in the header and at the top of the chat */
+.dm-header-avatar {
+  display: inline-flex;
+  cursor: pointer;
+  margin-right: 2px;
+}
+.channel-welcome-avatar {
+  display: inline-flex;
+  margin-bottom: 12px;
+  cursor: pointer;
+}

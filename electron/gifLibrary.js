@@ -22,8 +22,12 @@ const https = require("https");
 
 const { loadAppConfig } = require("./appConfig");
 const giphyApiKey = () => loadAppConfig().giphyApiKey;
+// KLIPY (https://klipy.com) is searched together with GIPHY for more choice:
+// KLIPY_API_KEY or "klipyApiKey" in app.config.local.json
+const klipyApiKey = () => loadAppConfig().klipyApiKey;
 
 const GIPHY_HOST = "api.giphy.com";
+const KLIPY_HOST = "api.klipy.com";
 const REQUEST_TIMEOUT_MS = 7000;
 
 // Results are cached so reopening the picker or revisiting a category is instant
@@ -91,11 +95,20 @@ async function giphyRequest(pathWithQuery) {
   return json;
 }
 
-function giphyFetch(pathWithQuery) {
+async function klipyRequest(pathWithQuery) {
+  const key = `klipy:${pathWithQuery}`;
+  const cached = getCached(key);
+  if (cached) return cached;
+  const json = await giphyFetch(pathWithQuery, KLIPY_HOST, "KLIPY");
+  setCached(key, json);
+  return json;
+}
+
+function giphyFetch(pathWithQuery, host = GIPHY_HOST, label = "GIPHY") {
   return new Promise((resolve, reject) => {
     const req = https.get(
       {
-        host: GIPHY_HOST,
+        host,
         path: pathWithQuery,
         headers: {
           Accept: "application/json",
@@ -108,19 +121,19 @@ function giphyFetch(pathWithQuery) {
         res.on("end", () => {
           const body = Buffer.concat(chunks).toString("utf8");
           if (res.statusCode < 200 || res.statusCode >= 300) {
-            reject(new Error(`GIPHY HTTP ${res.statusCode}: ${body.slice(0, 200)}`));
+            reject(new Error(`${label} HTTP ${res.statusCode}: ${body.slice(0, 200)}`));
             return;
           }
           try {
             resolve(JSON.parse(body));
           } catch (e) {
-            reject(new Error(`GIPHY JSON parse error: ${e.message}`));
+            reject(new Error(`${label} JSON parse error: ${e.message}`));
           }
         });
       }
     );
     req.setTimeout(REQUEST_TIMEOUT_MS, () => {
-      req.destroy(new Error("GIPHY request timed out"));
+      req.destroy(new Error(`${label} request timed out`));
     });
     req.on("error", reject);
   });
@@ -171,6 +184,71 @@ function mapGiphyGif(g, category) {
     height: Number(dims.height) || 200,
     source: "GIPHY"
   };
+}
+
+// KLIPY item -> same shape. Animated WebP (every frame, real timing, a
+// fraction of the GIF file): "sm" for the grid, "md" for chat and profiles.
+function mapKlipyGif(g, category) {
+  const file = g.file || {};
+  const pick = (sizes, fmts) => {
+    for (const size of sizes) for (const fmt of fmts) if (file[size] && file[size][fmt] && file[size][fmt].url) return file[size][fmt];
+    return null;
+  };
+  const full = pick(["md", "hd", "sm"], ["webp", "gif"]);
+  const large = pick(["hd", "md"], ["webp", "gif"]) || full;
+  const preview = pick(["sm", "xs", "md"], ["webp", "gif"]) || full;
+  const dims = pick(["sm", "md"], ["webp", "gif"]) || full || {};
+  return {
+    id: `klipy_${g.id}`,
+    title: g.title && String(g.title).trim() ? String(g.title).trim() : "GIF",
+    category,
+    url: (full && full.url) || "",
+    previewUrl: (preview && preview.url) || (full && full.url) || "",
+    largeUrl: (large && large.url) || (full && full.url) || "",
+    width: Number(dims.width) || 200,
+    height: Number(dims.height) || 200,
+    source: "KLIPY"
+  };
+}
+
+const isWebUrl = (u) => typeof u === "string" && u.startsWith("https://");
+
+async function searchKlipy(effectiveQuery, category, limit, offset, customerId) {
+  const key = klipyApiKey();
+  if (!key) throw new Error("sem chave");
+  // KLIPY pages by number: with the same page size, offset/limit is the page
+  const perPage = Math.max(1, Math.min(50, limit));
+  const page = Math.floor(offset / perPage) + 1;
+  const qs = buildQuery({ q: effectiveQuery, page, per_page: perPage, customer_id: customerId || "huddle", locale: "pt", content_filter: "medium" });
+  const json = await klipyRequest(`/api/v1/${encodeURIComponent(key)}/gifs/${effectiveQuery ? "search" : "trending"}?${qs}`);
+  const body = (json && json.data) || {};
+  const items = Array.isArray(body.data) ? body.data.filter((g) => !g.type || g.type === "gif") : [];
+  return {
+    gifs: items.map((g) => mapKlipyGif(g, category)).filter((g) => isWebUrl(g.url)),
+    hasNext: Boolean(body.has_next)
+  };
+}
+
+async function searchGiphy(effectiveQuery, category, limit, offset) {
+  if (!giphyApiKey()) throw new Error("sem chave");
+  const common = { api_key: giphyApiKey(), limit, offset, rating: "pg-13", bundle: "messaging_non_clips" };
+  const json = effectiveQuery
+    ? await giphyRequest(`/v1/gifs/search?${buildQuery({ ...common, q: effectiveQuery, lang: "pt" })}`)
+    : await giphyRequest(`/v1/gifs/trending?${buildQuery(common)}`);
+  const data = Array.isArray(json && json.data) ? json.data : [];
+  const gifs = data.map((g) => mapGiphyGif(g, category)).filter((g) => isWebUrl(g.url));
+  const pagination = (json && json.pagination) || {};
+  return { gifs, total: typeof pagination.total_count === "number" ? pagination.total_count : offset + gifs.length };
+}
+
+// Alternates the two lists (GIPHY, KLIPY, GIPHY...) so both show up front
+function interleave(a, b) {
+  const out = [];
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if (a[i]) out.push(a[i]);
+    if (b[i]) out.push(b[i]);
+  }
+  return out;
 }
 
 function buildQuery(params) {
@@ -350,7 +428,7 @@ function fallbackSearch({ query, category, limit, offset }) {
 // Public async search: hits GIPHY first, falls back to procedural GIFs on any
 // network/API failure so the picker is always functional.
 // =============================================================================
-async function searchGifs({ query = "", category = "Todos", limit = 16, offset = 0 } = {}) {
+async function searchGifs({ query = "", category = "Todos", limit = 16, offset = 0, customerId = "" } = {}) {
   const cleanQ = String(query || "").trim();
   const cleanCat = normalizeCategory(category);
   const safeLimit = Math.max(1, Math.min(50, Number(limit) || 16));
@@ -365,70 +443,34 @@ async function searchGifs({ query = "", category = "Todos", limit = 16, offset =
     effectiveQuery = CATEGORY_SEARCH_TERMS[cleanCat] || cleanCat;
   }
 
-  try {
-    let json;
-    if (effectiveQuery) {
-      const qs = buildQuery({
-        api_key: giphyApiKey(),
-        q: effectiveQuery,
-        limit: safeLimit,
-        offset: safeOffset,
-        rating: "pg-13",
-        bundle: "messaging_non_clips",
-        lang: "pt"
-      });
-      json = await giphyRequest(`/v1/gifs/search?${qs}`);
-    } else {
-      const qs = buildQuery({
-        api_key: giphyApiKey(),
-        limit: safeLimit,
-        offset: safeOffset,
-        rating: "pg-13",
-        bundle: "messaging_non_clips"
-      });
-      json = await giphyRequest(`/v1/gifs/trending?${qs}`);
-    }
+  const label = cleanCat === "Todos" ? "Trending" : cleanCat;
+  // Each library fills half the page (an odd extra goes to GIPHY)
+  // (only one with a key: it fills the whole page)
+  const both = Boolean(giphyApiKey()) && Boolean(klipyApiKey());
+  const klipyLimit = both ? Math.floor(safeLimit / 2) || 1 : safeLimit;
+  const giphyLimit = both ? Math.max(1, safeLimit - klipyLimit) : safeLimit;
+  const [giphy, klipy] = await Promise.allSettled([
+    searchGiphy(effectiveQuery, label, giphyLimit, Math.round((safeOffset * giphyLimit) / safeLimit)),
+    searchKlipy(effectiveQuery, label, klipyLimit, Math.round((safeOffset * klipyLimit) / safeLimit), customerId)
+  ]);
+  if (giphy.status === "rejected") console.warn(`[gifLibrary] GIPHY: ${giphy.reason && giphy.reason.message}`);
+  if (klipy.status === "rejected") console.warn(`[gifLibrary] KLIPY: ${klipy.reason && klipy.reason.message}`);
 
-    const data = Array.isArray(json && json.data) ? json.data : [];
-    const gifs = data
-      .map((g) => mapGiphyGif(g, cleanCat === "Todos" ? "Trending" : cleanCat))
-      .filter((g) => g.url && (g.url.startsWith("https://") || g.url.startsWith("http://")));
+  if (giphy.status === "fulfilled" || klipy.status === "fulfilled") {
+    const g = giphy.status === "fulfilled" ? giphy.value : { gifs: [], total: 0 };
+    const k = klipy.status === "fulfilled" ? klipy.value : { gifs: [], hasNext: false };
+    const seen = new Set();
+    const gifs = interleave(g.gifs, k.gifs).filter((x) => !seen.has(x.url) && seen.add(x.url));
+    // KLIPY gives no total: while it has more pages, count a few pages ahead
+    const klipyTotal = k.hasNext ? safeOffset + safeLimit * 4 : 0;
+    const total = gifs.length ? Math.max(safeOffset + gifs.length, g.total + klipyTotal) : 0;
+    const source = [giphy.status === "fulfilled" && "giphy", klipy.status === "fulfilled" && "klipy"].filter(Boolean).join("+");
+    return { ok: true, query: cleanQ, category: cleanCat, total, offset: safeOffset, limit: safeLimit, categories: GIF_CATEGORIES, gifs, source };
+  }
 
-    const pagination = (json && json.pagination) || {};
-    const total =
-      typeof pagination.total_count === "number"
-        ? pagination.total_count
-        : safeOffset + gifs.length;
-
-    if (gifs.length === 0) {
-      // Valid API response but zero results for this query.
-      return {
-        ok: true,
-        query: cleanQ,
-        category: cleanCat,
-        total: 0,
-        offset: safeOffset,
-        limit: safeLimit,
-        categories: GIF_CATEGORIES,
-        gifs: [],
-        source: "giphy"
-      };
-    }
-
-    return {
-      ok: true,
-      query: cleanQ,
-      category: cleanCat,
-      total,
-      offset: safeOffset,
-      limit: safeLimit,
-      categories: GIF_CATEGORIES,
-      gifs,
-      source: "giphy"
-    };
-  } catch (err) {
-    // Network down / API key invalid / timeout: degrade gracefully.
-    console.warn(`[gifLibrary] GIPHY request failed, using offline fallback: ${err.message}`);
+  {
+    // Both down (network, keys): offline fallback GIFs
+    console.warn("[gifLibrary] GIPHY e KLIPY indisponíveis, usando os GIFs offline");
     return fallbackSearch({
       query: cleanQ,
       category: cleanCat,

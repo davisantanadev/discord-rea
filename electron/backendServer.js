@@ -2937,8 +2937,8 @@ class DiscordBackendServer {
         }
         const iconUrl = params.iconUrl !== undefined ? normalizeStoredUrl(params.iconUrl) : guild.icon_url;
         const bannerUrl = params.bannerUrl !== undefined ? normalizeStoredUrl(params.bannerUrl) : guild.banner_url;
-        // Server images must be our own uploads or GIPHY media, never arbitrary URLs
-        const allowedImage = (u) => !u || u.startsWith("/uploads/") || /^https:\/\/media\d*\.giphy\.com\//.test(u);
+        // Server images must be our own uploads or GIPHY/KLIPY media, never arbitrary URLs
+        const allowedImage = (u) => !u || u.startsWith("/uploads/") || /^https:\/\/media\d*\.giphy\.com\//.test(u) || /^https:\/\/static\.klipy\.com\//.test(u);
         if (!allowedImage(iconUrl) || !allowedImage(bannerUrl)) {
           return { ok: false, status: 400, error: "Use uma imagem enviada pelo app ou um GIF da biblioteca." };
         }
@@ -3920,7 +3920,10 @@ class DiscordBackendServer {
       case "SEARCH_GIFS":
       case "searchGifs": {
         const { query, category, limit, offset } = params;
-        const result = await searchGifs({ query, category, limit, offset });
+        // KLIPY asks for a per-person id: an anonymous hash, never the account id
+        const gifActor = this.resolveUserId(params.actorId || params.userId) || "anon";
+        const customerId = crypto.createHash("sha256").update(`klipy:${gifActor}`).digest("hex").slice(0, 24);
+        const result = await searchGifs({ query, category, limit, offset, customerId });
         return {
           ok: true,
           categories: result.categories || GIF_CATEGORIES,

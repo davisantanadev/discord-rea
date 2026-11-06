@@ -1618,6 +1618,14 @@ class Store {
   }
 
   async leaveVoiceChannel() {
+    // A DM call I hang up: the other person is still in the room for a moment
+    // (until their app sees me leave), which looked like them calling me back.
+    // No ringing or "te chamando" for that room until they leave it too.
+    const endedDmCall = this.state.voice.dmCall?.channelId;
+    if (endedDmCall) {
+      this.dismissedCallChannelId = endedDmCall;
+      if (this.state.incomingCall?.channelId === endedDmCall) this.state.incomingCall = null;
+    }
     NativeBridge.setMediaSessionActive(false);
     Camera.stop();
     Voice.stop();

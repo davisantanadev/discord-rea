@@ -1022,7 +1022,9 @@ class VoiceMesh {
       // (sharp text and image even while everything moves) and give up a few
       // frames instead. "maintain-framerate" dropped to a blurry lower
       // resolution whenever the screen moved a lot.
-      params.degradationPreference = "maintain-resolution";
+      // At 60 FPS and up the person asked for smoothness: "balanced" gives up a
+      // little sharpness under pressure instead of dropping to a slideshow
+      params.degradationPreference = this.screenEncoding.maxFramerate >= 60 ? "balanced" : "maintain-resolution";
     } else {
       enc.maxBitrate = CAMERA_MAX_BITRATE;
       enc.maxFramerate = 30;
@@ -1547,7 +1549,12 @@ class ScreenShareManager {
       if (NativeBridge.isElectron() && window.DiscordNative.desktopCapture?.selectSource) {
         // A whole screen with sound: our own capture, which leaves out the call's voices
         systemTrack = includeAudio && String(sourceId).startsWith("screen:") ? await this.startSystemAudio() : null;
-        await window.DiscordNative.desktopCapture.selectSource(sourceId, includeAudio && !systemTrack);
+        // Without it (Windows 10, helper blocked by an antivirus) the only other
+        // way is Chromium's loopback, which records the call too: everyone heard
+        // their own voice back through the stream. The screen goes without sound.
+        if (includeAudio && !systemTrack && typeof this.onAudioUnavailable === "function") this.onAudioUnavailable();
+        await window.DiscordNative.desktopCapture.selectSource(sourceId, false);
+        includeAudio = false;
       }
       const videoConstraints = { frameRate: { ideal: fps, max: fps } };
       if (width && height) {

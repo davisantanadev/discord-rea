@@ -1435,7 +1435,7 @@ async function runVerification() {
     card.click();
     const t1 = Date.now();
     while (store.getActiveGuild().bannerUrl !== expectedUrl && Date.now() - t1 < 4000) await wait(100);
-    const gifBannerApplied = store.getActiveGuild().bannerUrl === expectedUrl && expectedUrl.includes("giphy.com") && !store.getState().gifPicker.isOpen;
+    const gifBannerApplied = store.getActiveGuild().bannerUrl === expectedUrl && /giphy\.com|klipy\.com/.test(expectedUrl) && !store.getState().gifPicker.isOpen;
     clickAction("close-settings-overlay");
     await wait(100);
     const foreignUrlRejected = !(await store.updateGuild(guild.id, { bannerUrl: "https://example.com/x.gif" })).ok;

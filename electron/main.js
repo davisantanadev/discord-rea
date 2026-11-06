@@ -171,6 +171,10 @@ app.commandLine.appendSwitch(
     : "--max-old-space-size=64 --initial-old-space-size=4 --OptimizeForSize --expose-gc"
 );
 app.commandLine.appendSwitch("disable-site-isolation-trials");
+// Out of sight (behind a game, minimized) the page keeps its normal priority:
+// Chromium lowered it, and the screen share's capture and encoder with it
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
+app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
 app.commandLine.appendSwitch("renderer-process-limit", "1");
 if (STARTUP_MEMORY_SAVER) {
   // 2 raster threads: with 1 the chat stutters while scrolling
@@ -384,8 +388,11 @@ function memoryCapsFor(metrics) {
 
 function applyMemoryCaps({ force = false } = {}) {
   const metrics = app.getAppMetrics();
-  if (!isMemorySaverOn()) {
-    // Turned off while running: lift the ceilings that were set
+  // A call or screen share needs room: under the ceiling Windows pages memory
+  // in and out non-stop and a 120 FPS share fell to ~12 FPS. The ceilings come
+  // back when the call ends.
+  if (!isMemorySaverOn() || mediaSessionActive) {
+    // Turned off while running (or a call started): lift the ceilings that were set
     if (cappedPids) {
       capProcesses(metrics.map((mt) => ({ pid: mt.pid, mb: 0 })));
       cappedPids = "";
@@ -1112,6 +1119,12 @@ function registerIpcHandlers(backend) {
     const ended = mediaSessionActive && !active;
     if (Boolean(active) !== mediaSessionActive) setMediaPriority(Boolean(active));
     mediaSessionActive = Boolean(active);
+    applyMemoryCaps({ force: true });
+    // In a call the page keeps full speed behind a game or minimized (timers,
+    // capture and the video encoder were being slowed down in the background)
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(!mediaSessionActive);
+    } catch (_) {}
     // Call/share over: give back what it used
     if (ended) setTimeout(() => trimProcessWorkingSets(), 2000);
   });
