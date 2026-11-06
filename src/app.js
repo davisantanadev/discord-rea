@@ -2283,9 +2283,9 @@ function renderDmCallPanel(state, channel) {
     <div class="dm-call-panel ${sharers.length ? "has-stream" : ""}" data-testid="dm-call-panel" data-status="${status}" style="height:${height}px;">
       ${toggle}
       <div class="dm-call-people">
-        ${person(me, meHere)}
-        ${person(peer, peerHere, { calling: status === "ringing" || status === "waiting" })}
-        ${streamCards}
+        ${/* Whoever is sharing: their photo becomes the stream card */ ""}
+        ${sharers.includes(me.id) ? dmStreamCard(state, me.id, false) : person(me, meHere)}
+        ${sharers.includes(peer.id) ? dmStreamCard(state, peer.id, false) : person(peer, peerHere, { calling: status === "ringing" || status === "waiting" })}
       </div>
       ${statusText ? `<div class="dm-call-status" data-testid="dm-call-status">${statusText}</div>` : ""}
       ${controls}
