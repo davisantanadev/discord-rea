@@ -1223,7 +1223,7 @@ function renderFriendsStage(state) {
       <div style="padding:24px 28px;overflow-y:auto;flex:1;" data-testid="add-friend-panel">
         <h2 style="font-size:16px;text-transform:uppercase;color:var(--header-primary);margin-bottom:6px;">Adicionar Amigo</h2>
         <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px;">
-          Busque usuários reais cadastrados pelo <strong>@username</strong> ou envie uma solicitação de amizade diretamente.
+          Digite o <strong>@username</strong> exato da pessoa (o nome de usuário dela, não o apelido) para encontrar e enviar o pedido.
         </p>
         <form id="add-friend-form" style="display:flex;gap:12px;background:var(--bg-input);padding:10px 14px;border-radius:8px;border:1px solid var(--border-faint);">
           <input
@@ -1246,11 +1246,11 @@ function renderFriendsStage(state) {
         }
 
         <div style="margin-top:20px;">
-          <div class="form-label" style="margin-bottom:10px;">Resultados de Usuários Reais no Sistema (${results.length})</div>
+          <div class="form-label" style="margin-bottom:10px;">Resultado</div>
           ${
             results.length === 0
               ? `<div class="empty-state-box" style="padding:28px;background:var(--bg-channels);border-radius:8px;">
-                  <div>${uiState.friendSearchQuery ? `Nenhum usuário real encontrado para "${escapeHtml(uiState.friendSearchQuery)}".` : "Digite um @username acima para pesquisar usuários reais cadastrados."}</div>
+                  <div>${uiState.friendSearchQuery ? `Ninguém com o @username exato "${escapeHtml(uiState.friendSearchQuery.replace(/^@/, ""))}". Confira se está escrito igualzinho.` : "Digite o @username completo da pessoa para encontrá-la."}</div>
                 </div>`
               : `<div style="display:flex;flex-direction:column;gap:8px;" data-testid="friend-search-results">
                   ${results
@@ -2950,6 +2950,18 @@ function userPopoutPosition(anchor) {
 }
 
 // Its height is only known once drawn: moved up if it would leave the window
+// The window's own colour (shown before the page paints, e.g. right after the
+// opening screen) follows the theme; saved for the next start
+let lastWindowBackground = "";
+function syncWindowBackground() {
+  const root = document.querySelector(".app-root");
+  if (!root) return;
+  const color = getComputedStyle(root).getPropertyValue("--bg-chat").trim();
+  if (!/^#[0-9a-f]{3,8}$/i.test(color) || color === lastWindowBackground) return;
+  lastWindowBackground = color;
+  NativeBridge.updateBackgroundColor(color);
+}
+
 function keepUserPopoutOnScreen() {
   const el = document.querySelector(".user-popout");
   if (!el || !uiState.userPopout?.anchor) return;
@@ -5109,7 +5121,7 @@ function renderSettingsOverlay(state) {
             }).join("")}
           </div>
         </div>
-        ${s.theme === "kamui" ? renderKamuiAccentPicker() : ""}
+        ${s.theme === "kamui" ? renderKamuiAccentPicker() + renderKamuiLinesPicker() : ""}
         <div class="scale-settings">
           <div class="settings-slider">
             <div class="settings-slider-head">
@@ -5842,6 +5854,7 @@ export function renderApp() {
 
   bindReplacingDuplicates(bindFormEvents);
   syncEmojiPicker(uiState.emojiPickerForMessageId, uiState.emojiPickerAnchor);
+  syncWindowBackground();
   keepUserPopoutOnScreen();
   attachLiveScreenShareVideo();
   syncMediaEditor(state);
@@ -8780,6 +8793,10 @@ async function handleGlobalClick(e) {
     case "set-theme":
       await store.updateSetting("theme", btn.getAttribute("data-theme"));
       break;
+    case "set-kamui-lines":
+      setKamuiLines(btn.getAttribute("data-value"));
+      renderApp();
+      break;
     case "set-kamui-accent":
       setKamuiAccent(btn.getAttribute("data-color"));
       renderApp();
@@ -9893,6 +9910,76 @@ function renderKamuiAccentPicker() {
   `;
 }
 applyKamuiAccent(getKamuiAccent());
+
+// Kamui: everything is black, so the lines between the panels can't be seen.
+// "default" keeps the theme as it is, "off" removes them, a color shows them.
+// Saved on this PC (like the accent), applied on <html>.
+const KAMUI_LINES_STORAGE_KEY = "huddle.kamuiLines";
+const KAMUI_LINES_PRESETS = [
+  { value: "default", name: "Como está" },
+  { value: "#1c1c21", name: "Cinza escuro" },
+  { value: "#2f2f36", name: "Cinza" },
+  { value: "#4a4a52", name: "Cinza claro" },
+  { value: "accent", name: "Cor de destaque" },
+  { value: "off", name: "Sem linhas" }
+];
+function getKamuiLines() {
+  try {
+    const v = String(localStorage.getItem(KAMUI_LINES_STORAGE_KEY) || "default");
+    return v === "off" || v === "accent" || normalizeHexColor(v) ? v : "default";
+  } catch (_) {
+    return "default";
+  }
+}
+function applyKamuiLines(value) {
+  const root = document.documentElement;
+  const v = value === "off" || value === "accent" || normalizeHexColor(value) ? value : "default";
+  root.setAttribute("data-kamui-lines", v === "off" ? "off" : v === "default" ? "default" : "on");
+  if (v === "accent") root.style.setProperty("--kamui-divider", "color-mix(in srgb, var(--kamui-accent, #e11d48) 55%, #000000)");
+  else if (normalizeHexColor(v)) root.style.setProperty("--kamui-divider", normalizeHexColor(v));
+  else root.style.removeProperty("--kamui-divider");
+}
+function setKamuiLines(value, { persist = true } = {}) {
+  applyKamuiLines(value);
+  if (persist) {
+    try {
+      localStorage.setItem(KAMUI_LINES_STORAGE_KEY, value);
+    } catch (_) {}
+  }
+}
+function renderKamuiLinesPicker() {
+  const current = getKamuiLines();
+  const customColor = normalizeHexColor(current) && !KAMUI_LINES_PRESETS.some((p) => p.value === current) ? current : "#2f2f36";
+  const swatch = (p) => {
+    const fill = p.value === "accent" ? "var(--kamui-accent, #e11d48)" : normalizeHexColor(p.value) || "transparent";
+    return `<button type="button" class="kamui-lines-option ${p.value === current ? "active" : ""}" data-action="set-kamui-lines" data-value="${p.value}" title="${escapeHtml(p.name)}">
+      <span class="kamui-lines-sample ${p.value === "off" ? "off" : p.value === "default" ? "default" : ""}" style="--sample:${fill};"></span>
+      <span>${escapeHtml(p.name)}</span>
+    </button>`;
+  };
+  return `
+    <div class="kamui-accent-picker" data-testid="kamui-lines-picker">
+      <div class="form-label" style="margin-bottom:4px;">Linhas divisórias do Kamui</div>
+      <p class="kamui-accent-hint">Mostra as linhas entre a lista de servidores, os canais, o chat e os membros, na cor que você quiser.</p>
+      <div class="kamui-accent-row">
+        ${KAMUI_LINES_PRESETS.map(swatch).join("")}
+        <label class="kamui-accent-custom" title="Escolher qualquer cor">
+          <input type="color" id="kamui-lines-input" value="${customColor}" aria-label="Escolher a cor das linhas" />
+          <span>Personalizada</span>
+        </label>
+      </div>
+    </div>
+  `;
+}
+applyKamuiLines(getKamuiLines());
+document.addEventListener("input", (e) => {
+  if (e.target?.id === "kamui-lines-input") setKamuiLines(e.target.value, { persist: false });
+});
+document.addEventListener("change", (e) => {
+  if (e.target?.id !== "kamui-lines-input") return;
+  setKamuiLines(e.target.value);
+  renderApp();
+});
 // Live preview while dragging in the color picker; saved when it closes
 document.addEventListener("input", (e) => {
   if (e.target?.id !== "kamui-accent-input") return;

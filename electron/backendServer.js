@@ -2472,14 +2472,11 @@ class DiscordBackendServer {
           return { ok: true, query: "", results: [], users: [] };
         }
 
+        // Only the exact @username: typing a few letters must not list everyone
+        // on the server (people are added by the nickname they were given)
         const rows = this.db
-          .prepare(
-            `SELECT * FROM users
-             WHERE id != ? AND (LOWER(username) = ? OR LOWER(username) LIKE ?)
-             ORDER BY CASE WHEN LOWER(username) = ? THEN 0 ELSE 1 END, username ASC
-             LIMIT 10`
-          )
-          .all(actorId, clean, `%${clean}%`, clean);
+          .prepare(`SELECT * FROM users WHERE id != ? AND LOWER(username) = ? LIMIT 1`)
+          .all(actorId, clean);
 
         const results = rows.map((r) => {
           const pub = this.serializePublicUser(r);

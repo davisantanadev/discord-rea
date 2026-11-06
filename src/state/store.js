@@ -17,6 +17,25 @@ function readNoiseSuppressionPref() {
   }
 }
 
+// The theme (and text size) of the last account used on this PC: the first
+// screen is drawn with them, before the server answers (it showed the default
+// grey theme for about a second, then switched)
+const LOOK_CACHE_KEY = "huddle.lastLook";
+function readCachedLook() {
+  try {
+    const look = JSON.parse(localStorage.getItem(LOOK_CACHE_KEY) || "null");
+    if (look && typeof look.theme === "string" && /^[a-z0-9-]{1,32}$/.test(look.theme)) {
+      return { theme: look.theme, fontScale: Number(look.fontScale) > 0 ? Number(look.fontScale) : 1 };
+    }
+  } catch (_) {}
+  return { theme: "dark", fontScale: 1 };
+}
+function cacheLook(settings) {
+  try {
+    localStorage.setItem(LOOK_CACHE_KEY, JSON.stringify({ theme: settings.theme, fontScale: settings.fontScale || 1 }));
+  } catch (_) {}
+}
+
 const TYPING_PING_MS = 3000;
 const TYPING_SHOW_MS = 7000;
 
@@ -160,9 +179,8 @@ function createEmptyState() {
     screenShares: {}, // "channelId:userId" -> { userId, guildId, channelId, sourceName, resolution, fps }
     typing: {}, // channelId -> { userId: visibleUntil }
     settings: {
-      theme: "dark",
+      ...readCachedLook(),
       messageDisplay: "cozy",
-      fontScale: 1,
       developerMode: true,
       minimizeToTray: true,
       openOnStartup: false,
@@ -500,6 +518,7 @@ class Store {
       // A snapshot may predate preference changes still being saved: keep them
       ...this.unsavedSettings
     };
+    cacheLook(this.state.settings);
 
     // Active screen shares, one per person
     const nextShares = {};
@@ -1041,6 +1060,7 @@ class Store {
       ...this.state.settings,
       ...partial
     };
+    if (partial.theme !== undefined || partial.fontScale !== undefined) cacheLook(this.state.settings);
     if (partial.voiceOutputDeviceId !== undefined) Voice.setOutputDevice(partial.voiceOutputDeviceId);
     // New microphone mid-call: reopen it and swap it into the call
     if (partial.voiceInputDeviceId !== undefined && this.state.voice.connectedChannelId) {
