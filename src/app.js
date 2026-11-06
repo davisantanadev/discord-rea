@@ -481,6 +481,12 @@ function mediaFramingStyle(scale = 1, cropX = 0, cropY = 0, fallbackPosY = 50) {
   return `object-position:${x}% ${y}%;transform-origin:${x}% ${y}%;${s !== 1 ? `transform:scale(${s});` : ""}`;
 }
 
+// A server picture's framing ({ scale, cropX, cropY } from the server)
+// { zoom: false } where the picture has no clipping frame around it
+function guildFramingStyle(f, { zoom = true } = {}) {
+  return f && (f.scale !== 1 || f.cropX || f.cropY) ? mediaFramingStyle(zoom ? f.scale : 1, f.cropX, f.cropY) : "";
+}
+
 function renderBanner(user, heightPx = 100, override = {}) {
   const bannerUrl = override.bannerUrl !== undefined ? override.bannerUrl : user?.bannerUrl || "";
   const bannerColor = override.bannerColor || user?.bannerColor || user?.avatarColor || "#5865f2";
@@ -787,15 +793,15 @@ function renderGuildsRail(state) {
         <div class="${classes}" data-guild-context="${g.id}">
           <div class="guild-pill"></div>
           <button
-            class="guild-btn"
-            style="${isActive ? `background-color:${g.iconColor};border-radius:16px;` : ""}"
+            class="guild-btn ${g.iconUrl ? "has-icon" : ""}"
+            style="${isActive ? `${g.iconUrl ? "" : `background-color:${g.iconColor};`}border-radius:16px;` : ""}"
             data-action="select-guild"
             data-guild-id="${g.id}"
             title="${escapeHtml(g.name)}"
           >
             <div class="guild-avatar-inner">${
               g.iconUrl
-                ? animatedImageHtml(g.iconUrl, { cls: "guild-icon-img", alt: g.name })
+                ? animatedImageHtml(g.iconUrl, { cls: "guild-icon-img", alt: g.name, style: guildFramingStyle(g.iconFraming) })
                 : escapeHtml(g.shortName)
             }</div>
             ${g.unreadCount > 0 && !isActive ? `<span class="guild-badge" data-testid="guild-unread-badge">${g.unreadCount > 99 ? "99+" : g.unreadCount}</span>` : ""}
@@ -1164,14 +1170,14 @@ function renderSecondarySidebar(state) {
       <div class="server-header ${guild.bannerUrl ? "has-banner" : ""}" data-testid="server-header">
         ${
           guild.bannerUrl
-            ? animatedImageHtml(guild.bannerUrl, { cls: "server-header-banner", size: "full", extra: 'data-testid="guild-sidebar-banner"' })
+            ? animatedImageHtml(guild.bannerUrl, { cls: "server-header-banner", size: "full", style: guildFramingStyle(guild.bannerFraming), extra: 'data-testid="guild-sidebar-banner"' })
             : ""
         }
         <div class="server-header-bar">
           <button class="server-header-title" data-action="toggle-server-menu" title="Opções do servidor" data-testid="server-header-title">
             ${
               guild.iconUrl
-                ? `<img class="server-header-icon" src="${escapeHtml(guild.iconUrl)}" alt="" />`
+                ? `<img class="server-header-icon" src="${escapeHtml(guild.iconUrl)}" style="${guildFramingStyle(guild.iconFraming, { zoom: false })}" alt="" />`
                 : ""
             }
             <span class="server-header-name">${escapeHtml(guild.name)}</span>
@@ -2753,7 +2759,10 @@ function renderPinnedPopover(state) {
                     <div style="background:var(--bg-channels);padding:10px;border-radius:6px;border:1px solid var(--border-faint);">
                       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
                         <strong style="font-size:13px;color:var(--header-primary);">${escapeHtml(u.displayName)}</strong>
-                        <button style="font-size:11px;color:var(--status-red);" data-action="pin-message" data-message-id="${m.id}">Desafixar</button>
+                        <span style="display:flex;gap:10px;">
+                          <button style="font-size:11px;color:var(--link-color);" data-action="jump-to-pinned" data-target-id="${m.id}" data-testid="jump-to-pinned">Ir para a mensagem</button>
+                          <button style="font-size:11px;color:var(--status-red);" data-action="pin-message" data-message-id="${m.id}">Desafixar</button>
+                        </span>
                       </div>
                       <div style="font-size:13px;color:var(--text-normal);">${formatMessageMarkdown(m.content)}</div>
                     </div>
@@ -4006,7 +4015,7 @@ function renderMediaEditorModal(state) {
   const me = state.mediaEditor;
   if (!me || !me.isOpen) return "";
 
-  const isAvatar = me.target === "avatar";
+  const isAvatar = me.target === "avatar" || me.target === "guild-icon";
   const scale = Number(me.scale || 1);
   const cropX = Number(me.cropX || 0);
   const cropY = Number(me.cropY || 0);
@@ -4016,7 +4025,7 @@ function renderMediaEditorModal(state) {
     <div class="modal-backdrop" data-action="close-media-editor-backdrop">
       <div class="modal-card media-editor-box" data-testid="media-editor-modal" style="max-width:540px;">
         <div class="modal-header">
-          <h2>✂️ Enquadrar & Ajustar ${isAvatar ? "Avatar" : "Banner"}</h2>
+          <h2>✂️ Enquadrar & Ajustar ${{ avatar: "Avatar", banner: "Banner", "guild-icon": "Ícone do servidor", "guild-banner": "Banner do servidor" }[me.target] || "Imagem"}</h2>
           <button class="icon-btn" data-action="close-media-editor">${Icons.close}</button>
         </div>
         <div class="modal-body" style="gap:16px;">
@@ -4137,7 +4146,7 @@ function renderServerOverview(guild, me) {
       <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;">
         <div style="display:flex;flex-direction:column;align-items:center;gap:8px;">
           <div class="guild-icon-preview" style="background-color:${escapeHtml(guild.iconColor)};" data-testid="guild-icon-preview">
-            ${guild.iconUrl ? `<img src="${escapeHtml(guild.iconUrl)}" alt="Ícone do servidor" />` : escapeHtml(guild.shortName)}
+            ${guild.iconUrl ? animatedImageHtml(guild.iconUrl, { alt: "Ícone do servidor", style: guildFramingStyle(guild.iconFraming) }) : escapeHtml(guild.shortName)}
           </div>
           ${
             editable
@@ -4145,7 +4154,8 @@ function renderServerOverview(guild, me) {
                    Alterar Ícone
                    <input type="file" id="guild-icon-upload-input" data-testid="guild-icon-upload-input" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none;" />
                  </label>
-                 ${guild.iconUrl ? `<button type="button" class="btn btn-secondary" style="height:30px;font-size:12px;" data-action="remove-guild-icon">Remover</button>` : ""}`
+                 ${guild.iconUrl ? `<button type="button" class="btn btn-secondary" style="height:30px;font-size:12px;" data-action="open-guild-framing" data-target="guild-icon" data-testid="guild-icon-framing-btn">Enquadrar</button>
+                 <button type="button" class="btn btn-secondary" style="height:30px;font-size:12px;" data-action="remove-guild-icon">Remover</button>` : ""}`
               : ""
           }
           <div style="font-size:11px;color:var(--text-muted);text-align:center;max-width:140px;">PNG, JPG, WEBP ou GIF animado</div>
@@ -4163,7 +4173,7 @@ function renderServerOverview(guild, me) {
       <div style="display:flex;flex-direction:column;gap:8px;">
         <div class="form-label">Banner do Servidor</div>
         <div class="guild-banner-preview" data-testid="guild-banner-preview">
-          ${guild.bannerUrl ? `<img src="${escapeHtml(guild.bannerUrl)}" alt="Banner do servidor" />` : `<span>Nenhum banner definido</span>`}
+          ${guild.bannerUrl ? animatedImageHtml(guild.bannerUrl, { alt: "Banner do servidor", size: "full", style: guildFramingStyle(guild.bannerFraming) }) : `<span>Nenhum banner definido</span>`}
         </div>
         ${
           editable
@@ -4175,7 +4185,8 @@ function renderServerOverview(guild, me) {
                  <button type="button" class="btn btn-secondary btn-icon-text" style="height:30px;font-size:12px;" data-action="open-gif-picker" data-target="guild-banner" data-testid="guild-banner-gif-btn">
                    ${Icons.sparkles}<span>Adicionar GIF</span>
                  </button>
-                 ${guild.bannerUrl ? `<button type="button" class="btn btn-secondary" style="height:30px;font-size:12px;" data-action="remove-guild-banner">Remover Banner</button>` : ""}
+                 ${guild.bannerUrl ? `<button type="button" class="btn btn-secondary" style="height:30px;font-size:12px;" data-action="open-guild-framing" data-target="guild-banner" data-testid="guild-banner-framing-btn">Enquadrar</button>
+                 <button type="button" class="btn btn-secondary" style="height:30px;font-size:12px;" data-action="remove-guild-banner">Remover Banner</button>` : ""}
                </div>`
             : ""
         }
@@ -8387,6 +8398,14 @@ async function handleGlobalClick(e) {
       store.openMediaEditor({ target, mediaUrl: url, scale, cropX, cropY });
       break;
     }
+    case "open-guild-framing": {
+      const guild = store.getState().guilds.find((g) => g.id === store.getState().serverSettings?.guildId) || store.getActiveGuild();
+      if (!guild) break;
+      const target = btn.getAttribute("data-target");
+      const f = (target === "guild-icon" ? guild.iconFraming : guild.bannerFraming) || {};
+      store.openMediaEditor({ target, guildId: guild.id, mediaUrl: target === "guild-icon" ? guild.iconUrl : guild.bannerUrl, scale: f.scale ?? 1, cropX: f.cropX ?? 0, cropY: f.cropY ?? 0 });
+      break;
+    }
     case "close-media-editor":
       store.closeMediaEditor();
       break;
@@ -8400,8 +8419,8 @@ async function handleGlobalClick(e) {
       const ys = document.getElementById("media-editor-pany-slider"); if (ys) ys.value = 0;
       const pi = document.getElementById("media-editor-preview-img"); if (pi) pi.style.cssText = `width:100%;height:100%;object-fit:cover;${mediaFramingStyle()}`;
       const zl = document.getElementById("editor-zoom-label"); if (zl) zl.textContent = "1.00x";
-      const xl = document.getElementById("editor-panx-label"); if (xl) xl.textContent = "0px";
-      const yl = document.getElementById("editor-pany-label"); if (yl) yl.textContent = "0px";
+      const xl = document.getElementById("editor-panx-label"); if (xl) xl.textContent = "50%";
+      const yl = document.getElementById("editor-pany-label"); if (yl) yl.textContent = "50%";
       break;
     }
     case "apply-media-editor": {
@@ -8831,6 +8850,14 @@ async function handleGlobalClick(e) {
       const msgChannelId = channelIdOfMessage(target);
       if (msgChannelId) await store.toggleReaction(msgChannelId, target, emoji);
       renderApp();
+      break;
+    }
+    case "jump-to-pinned": {
+      // Closes the pinned list and scrolls the chat to that message
+      const targetId = btn.getAttribute("data-target-id");
+      uiState.pinnedPopoverOpen = false;
+      renderApp();
+      if (targetId) requestAnimationFrame(() => jumpToMessage(targetId));
       break;
     }
     case "jump-to-message": {

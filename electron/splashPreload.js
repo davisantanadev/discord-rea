@@ -3,8 +3,21 @@
 const { ipcRenderer } = require("electron");
 
 let currentState = { status: "checking-for-updates" };
-let currentQuote = "";
 let domReady = false;
+
+// The Huddle mark (same drawing as the app's logo); its bars are animated in index.css
+const MARK_SVG = `<svg class="splash-mark" viewBox="0 0 32 32" aria-hidden="true">
+  <defs><linearGradient id="splash-grad" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#8b7bff"/><stop offset="1" stop-color="#3fd0c9"/>
+  </linearGradient></defs>
+  <path fill="url(#splash-grad)" d="M16 2.5C8.3 2.5 2.5 8.1 2.5 15c0 3.5 1.5 6.6 4 8.9l-1.3 5.4 6.1-2.9c1.5.5 3.1.7 4.7.7 7.7 0 13.5-5.3 13.5-12.1S23.7 2.5 16 2.5Z"/>
+  <g fill="#ffffff">
+    <rect class="bar" x="8.6" y="12.4" width="2.6" height="5.4" rx="1.3"/>
+    <rect class="bar" x="13" y="8.6" width="2.6" height="13" rx="1.3"/>
+    <rect class="bar" x="17.4" y="10.6" width="2.6" height="9" rx="1.3"/>
+    <rect class="bar" x="21.8" y="13.2" width="2.6" height="3.8" rx="1.3"/>
+  </g>
+</svg>`;
 
 function shouldShowProgress(state) {
   return (
@@ -16,15 +29,15 @@ function shouldShowProgress(state) {
 function getStatusText(state) {
   switch (state.status) {
     case "installing-updates":
-      return `Installing update ${Number(state.current ?? 1)} of ${Number(state.total ?? 1)}\u2026`;
+      return "Instalando a atualização\u2026";
     case "downloading-updates":
-      return `Downloading update ${Number(state.current ?? 1)} of ${Number(state.total ?? 1)}\u2026`;
+      return "Baixando a atualização\u2026";
     case "update-failure":
-      return `Update failed \u2014 retrying in ${Number(state.seconds ?? 0)} sec\u2026`;
+      return `Não deu para atualizar, tentando de novo em ${Number(state.seconds ?? 0)} s\u2026`;
     case "launching":
-      return "Starting\u2026";
+      return "Abrindo\u2026";
     default:
-      return "Checking for updates\u2026";
+      return "Procurando atualizações\u2026";
   }
 }
 
@@ -35,10 +48,6 @@ function renderSplash(state) {
   const existingStatus = mount.querySelector(".splash-status");
   if (existingStatus) {
     existingStatus.textContent = getStatusText(state);
-    const quoteEl = mount.querySelector(".splash-quote");
-    if (quoteEl && currentQuote) {
-      quoteEl.textContent = currentQuote;
-    }
     const splashText = existingStatus.closest(".splash-text");
     if (splashText) {
       const existingProgress = splashText.querySelector(".progress, .progress-placeholder");
@@ -69,37 +78,19 @@ function renderSplash(state) {
     : `<div class="progress-placeholder">&nbsp;</div>`;
 
   mount.innerHTML = `<div id="splash">
-    <div class="splash-inner">
-      <video autoplay width="200" height="200" loop muted id="splash-video">
-        <source src="./videos/connecting.webm" type="video/webm" />
-      </video>
-      <div class="splash-text">
-        <span class="splash-quote">${currentQuote}</span>
-        <span class="splash-status">${getStatusText(state)}</span>
-        ${progressHtml}
-      </div>
+    ${MARK_SVG}
+    <div class="splash-name">Huddle</div>
+    <div class="splash-text">
+      <span class="splash-status">${getStatusText(state)}</span>
+      ${progressHtml}
     </div>
   </div>`;
-
-  const video = document.getElementById("splash-video");
-  if (video) {
-    video.addEventListener("loadeddata", () => {
-      video.classList.add("loaded");
-    });
-  }
 }
 
 ipcRenderer.on("DISCORD_SPLASH_UPDATE_STATE", (_, state) => {
   currentState = state;
   if (domReady) {
     renderSplash(state);
-  }
-});
-
-ipcRenderer.on("DISCORD_SPLASH_SCREEN_QUOTE", (_, quote) => {
-  currentQuote = quote || "";
-  if (domReady) {
-    renderSplash(currentState);
   }
 });
 

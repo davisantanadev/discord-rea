@@ -2744,11 +2744,13 @@ class Store {
   // ==========================================================================
   // Media Framing & Crop Editor (Avatar & Banner)
   // ==========================================================================
-  openMediaEditor({ target = "avatar", mediaUrl, scale = 1.0, cropX = 0, cropY = 0, bannerPositionY = 50 }) {
+  // target: "avatar" | "banner" (my profile) | "guild-icon" | "guild-banner" (guildId)
+  openMediaEditor({ target = "avatar", mediaUrl, scale = 1.0, cropX = 0, cropY = 0, bannerPositionY = 50, guildId = null }) {
     this.state.mediaEditor = {
       isOpen: true,
       sessionId: (this.state.mediaEditor.sessionId || 0) + 1, // new editor DOM per opening
       target,
+      guildId,
       mediaUrl,
       scale: Math.max(1, Math.min(3, Number(scale) || 1)),
       cropX: Number(cropX) || 0,
@@ -2773,7 +2775,13 @@ class Store {
   }
 
   async applyMediaEditor() {
-    const { target, mediaUrl, scale, cropX, cropY, bannerPositionY } = this.state.mediaEditor;
+    const { target, mediaUrl, scale, cropX, cropY, bannerPositionY, guildId } = this.state.mediaEditor;
+    if (target === "guild-icon" || target === "guild-banner") {
+      const framing = { scale, cropX, cropY };
+      const res = await this.updateGuild(guildId, target === "guild-icon" ? { iconFraming: framing } : { bannerFraming: framing });
+      this.closeMediaEditor();
+      return res;
+    }
     const payload = {};
     if (target === "avatar") {
       payload.avatarUrl = mediaUrl;

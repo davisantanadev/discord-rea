@@ -247,7 +247,6 @@ async function runVerification() {
   });
 
   await splashWin.loadFile(path.join(rootDir, "assets", "splash", "index.html"));
-  splashWin.webContents.send("DISCORD_SPLASH_SCREEN_QUOTE", "Optimizing the People");
   splashWin.webContents.send("DISCORD_SPLASH_UPDATE_STATE", {
     status: "downloading-updates",
     current: 1,

@@ -347,6 +347,23 @@ function detectFileSignature(buffer, declaredMime, purpose, declaredName = "") {
   return { ok: false, error: `Tipo de upload desconhecido (${declaredMime || purpose || "unspecified"}).` };
 }
 
+// Zoom (1-3) and position (-150..150) of a server picture; same meaning as a
+// profile's avatarScale/avatarCropX/avatarCropY (see mediaFramingStyle in app.js)
+function cleanFraming(f) {
+  const num = (v, min, max, def) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
+  };
+  return { scale: num(f && f.scale, 1, 3, 1), cropX: num(f && f.cropX, -150, 150, 0), cropY: num(f && f.cropY, -150, 150, 0) };
+}
+function guildFraming(g) {
+  let stored = {};
+  try {
+    stored = JSON.parse((g && g.framing_json) || "{}") || {};
+  } catch (_) {}
+  return { iconFraming: cleanFraming(stored.icon), bannerFraming: cleanFraming(stored.banner) };
+}
+
 class DiscordBackendServer {
   constructor(options = {}) {
     this.rootDir = path.resolve(__dirname, "..");
@@ -562,6 +579,8 @@ class DiscordBackendServer {
     addCol("dm_channels", "hidden_for_json", "TEXT NOT NULL DEFAULT '[]'");
     addCol("user_activities", "icon_data_url", "TEXT NOT NULL DEFAULT ''");
     addCol("guilds", "banner_url", "TEXT");
+    // Zoom/position of the server icon and banner ({ icon, banner }, see guildFraming)
+    addCol("guilds", "framing_json", "TEXT NOT NULL DEFAULT '{}'");
     // Per-server nickname ("Editar perfil por servidor") and whether members of
     // that server who are not friends may open a DM ("Config. de privacidade")
     addCol("guild_members", "nickname", "TEXT NOT NULL DEFAULT ''");
@@ -1194,6 +1213,7 @@ class DiscordBackendServer {
         bannerColor: g.icon_color,
         iconUrl: this.resolveMediaUrl(g.icon_url),
         bannerUrl: this.resolveMediaUrl(g.banner_url),
+        ...guildFraming(g),
         description: g.description || `Servidor público de @${owner?.username || "usuário"}.`,
         membersCount: String(memberRows.length),
         onlineCount: String(online),
@@ -1424,6 +1444,7 @@ class DiscordBackendServer {
       iconColor: g.icon_color,
       iconUrl: this.resolveMediaUrl(g.icon_url),
       bannerUrl: this.resolveMediaUrl(g.banner_url),
+      ...guildFraming(g),
       ownerId: g.owner_id,
       isPublic: Boolean(g.is_public),
       category: g.category || "Science & Tech",
@@ -2927,11 +2948,18 @@ class DiscordBackendServer {
 
         // Public servers show up in "Explorar servidores" for everyone
         const isPublic = params.isPublic !== undefined ? (params.isPublic ? 1 : 0) : guild.is_public;
+        // Framing: kept unless sent; a new picture starts centred
+        const framing = guildFraming(guild);
+        const nextFraming = { icon: framing.iconFraming, banner: framing.bannerFraming };
+        if (iconUrl !== guild.icon_url) nextFraming.icon = cleanFraming(null);
+        if (bannerUrl !== guild.banner_url) nextFraming.banner = cleanFraming(null);
+        if (params.iconFraming !== undefined) nextFraming.icon = cleanFraming(params.iconFraming);
+        if (params.bannerFraming !== undefined) nextFraming.banner = cleanFraming(params.bannerFraming);
         const description = params.description !== undefined ? String(params.description || "").trim().slice(0, 300) : guild.description || "";
 
         this.db
-          .prepare(`UPDATE guilds SET name = ?, short_name = ?, icon_url = ?, banner_url = ?, is_public = ?, description = ? WHERE id = ?`)
-          .run(name, this.getShortName(name), iconUrl, bannerUrl, isPublic, description, guildId);
+          .prepare(`UPDATE guilds SET name = ?, short_name = ?, icon_url = ?, banner_url = ?, is_public = ?, description = ?, framing_json = ? WHERE id = ?`)
+          .run(name, this.getShortName(name), iconUrl, bannerUrl, isPublic, description, JSON.stringify(nextFraming), guildId);
 
         const changes = [];
         if (name !== guild.name) changes.push(`renamed the server to "${name}"`);
@@ -2939,6 +2967,7 @@ class DiscordBackendServer {
         if (description !== (guild.description || "")) changes.push("updated the server description");
         if (iconUrl !== guild.icon_url) changes.push(iconUrl ? "updated the server icon" : "removed the server icon");
         if (bannerUrl !== guild.banner_url) changes.push(bannerUrl ? "updated the server banner" : "removed the server banner");
+        if (params.iconFraming !== undefined || params.bannerFraming !== undefined) changes.push("adjusted the server picture framing");
         const now = Date.now();
         for (const action of changes) {
           this.db

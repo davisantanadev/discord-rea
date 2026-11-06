@@ -235,9 +235,13 @@ const MAX_COMPAT_LEVEL = 3;
 function readStartupState() {
   try {
     const s = JSON.parse(fs.readFileSync(STARTUP_STATE_FILE, "utf8"));
-    return { pending: Boolean(s.pending), compat: Math.min(MAX_COMPAT_LEVEL, Math.max(0, Number(s.compat) || 0)) };
+    return {
+      pending: Boolean(s.pending),
+      compat: Math.min(MAX_COMPAT_LEVEL, Math.max(0, Number(s.compat) || 0)),
+      healthyStreak: Math.max(0, Number(s.healthyStreak) || 0)
+    };
   } catch (_) {
-    return { pending: false, compat: 0 };
+    return { pending: false, compat: 0, healthyStreak: 0 };
   }
 }
 function writeStartupState(state) {
@@ -247,14 +251,21 @@ function writeStartupState(state) {
   } catch (_) {}
 }
 const startupState = readStartupState();
-if (startupState.pending && startupState.compat < MAX_COMPAT_LEVEL) startupState.compat += 1;
+if (startupState.pending) {
+  if (startupState.compat < MAX_COMPAT_LEVEL) startupState.compat += 1;
+  startupState.healthyStreak = 0;
+}
+// After this many good starts in a safe mode, the next start tries one step
+// less (a single bad start, e.g. an antivirus scan, must not stick forever).
+// If that step fails again, the guard simply goes back up.
+const HEALTHY_STARTS_TO_STEP_DOWN = 5;
 const COMPAT_LEVEL = startupState.compat;
 // Restart in the next safer mode (the page or the GPU died while opening)
 function relaunchSafer(reason) {
   const next = Math.min(MAX_COMPAT_LEVEL, COMPAT_LEVEL + 1);
   logLine("relaunch:", reason, "compat", COMPAT_LEVEL, "->", next);
   if (next === COMPAT_LEVEL) return false;
-  writeStartupState({ pending: false, compat: next });
+  writeStartupState({ pending: false, compat: next, healthyStreak: 0 });
   app.relaunch();
   app.exit(0);
   return true;
@@ -346,31 +357,34 @@ let lastTrimAt = 0;
 // non-stop: measured with a 1080p/60 share between two copies of the app, 37
 // FPS and stalls with the ceiling against 54-57 FPS and none without it, and
 // the window took twice as long to open (0.70 s vs 0.30 s).
-const MAIN_PROCESS_CAP_MB = 42; // app + capture/encoding (in-process)
-const GPU_PROCESS_CAP_MB = 10; // GPU process when separate
-const PAGE_PROCESS_CAP_MB = 26; // each page (window) -> total across all processes stays < 80 MB (< 100 MB)
+// Total for all of the app's processes while the mode is on. The ceilings are
+// hard (Windows never lets a process go over), so Task Manager's "Memory"
+// stays under 100 MB the whole time: they stay on while the mode is on (no
+// lifting them while the user scrolls or types, which made memory jump up and
+// get squeezed back down every few seconds).
+const MEMORY_SAVER_BUDGET_MB = 96;
+const GPU_PROCESS_CAP_MB = 12; // GPU process when separate
+const HELPER_PROCESS_CAP_MB = 6; // utility processes (audio, network...) when separate
+const MIN_PAGE_CAP_MB = 20;
 let cappedPids = "";
 
 function isMemorySaverOn() {
   return Boolean(getSetting("MEMORY_SAVER", false));
 }
 
-// The user is looking at the window and touched mouse/keyboard in the last
-// 20 s: hard RAM ceilings and purges here make every scroll fault pages back
-// in (choppy scrolling). Memory is squeezed again as soon as they stop.
-const ACTIVE_USE_IDLE_SECONDS = 20;
-function userIsInteracting() {
-  try {
-    if (!appInView() || !mainWindow.isFocused()) return false;
-    return powerMonitor.getSystemIdleTime() < ACTIVE_USE_IDLE_SECONDS;
-  } catch (_) {
-    return false;
-  }
+// Splits the budget between the processes that exist right now
+function memoryCapsFor(metrics) {
+  const fixed = (mt) => (mt.type === "GPU" ? GPU_PROCESS_CAP_MB : mt.type === "Browser" || mt.type === "Tab" ? 0 : HELPER_PROCESS_CAP_MB);
+  const rest = Math.max(40, MEMORY_SAVER_BUDGET_MB - metrics.reduce((sum, mt) => sum + fixed(mt), 0));
+  const pages = metrics.filter((mt) => mt.type === "Tab").length;
+  const mainCap = pages ? Math.round(rest * 0.45) : rest;
+  const pageCap = pages ? Math.max(MIN_PAGE_CAP_MB, Math.floor((rest - mainCap) / pages)) : 0;
+  return metrics.map((mt) => ({ pid: mt.pid, mb: mt.type === "Browser" ? mainCap : mt.type === "Tab" ? pageCap : fixed(mt) }));
 }
 
 function applyMemoryCaps({ force = false } = {}) {
   const metrics = app.getAppMetrics();
-  if (!isMemorySaverOn() || userIsInteracting()) {
+  if (!isMemorySaverOn()) {
     // Turned off while running: lift the ceilings that were set
     if (cappedPids) {
       capProcesses(metrics.map((mt) => ({ pid: mt.pid, mb: 0 })));
@@ -378,13 +392,10 @@ function applyMemoryCaps({ force = false } = {}) {
     }
     return;
   }
-  const key = metrics.map((mt) => mt.pid).sort().join(",");
+  // Set again only when a process appears or goes away (or when asked)
+  const key = metrics.map((mt) => `${mt.pid}:${mt.type}`).sort().join(",");
   if (!force && key === cappedPids) return;
-  const entries = metrics.map((mt) => ({
-    pid: mt.pid,
-    mb: mt.type === "Browser" ? MAIN_PROCESS_CAP_MB : mt.type === "GPU" ? GPU_PROCESS_CAP_MB : PAGE_PROCESS_CAP_MB
-  }));
-  if (capProcesses(entries)) cappedPids = key;
+  if (capProcesses(memoryCapsFor(metrics))) cappedPids = key;
 }
 
 // Keyboard shortcut that mutes/unmutes the microphone from anywhere (also in a
@@ -452,8 +463,9 @@ function trimProcessWorkingSets({ force = false } = {}) {
   // minute, which antivirus programs flag: only in "modo economia" (or when asked)
   if (!force && !isMemorySaverOn()) return;
   if (!force && mediaSessionActive) return;
-  if (!force && appInView() && getResidentMemoryMB() < 82) return;
-  if (!force && userIsInteracting()) return;
+  // In view the hard ceilings already hold memory under the budget; emptying
+  // the working sets here only made it drop and climb back (and stutter)
+  if (!force && appInView()) return;
   const light = mediaSessionActive;
   if (light && !isLightTrimAvailable()) return;
   if (!light) {
@@ -497,19 +509,13 @@ function cancelIdleTrim() {
   idleTrimTimer = null;
 }
 
-// Out of sight or in Memory Saver mode: keep physical RAM strictly under 100 MB (~50-80 MB).
+// Every few seconds: ceilings for any new process (a reloaded page, the GPU
+// process...). Out of sight in "modo economia", unused memory is also handed back.
 const HIDDEN_TRIM_INTERVAL_MS = 30 * 1000;
 function startSystemIdleWatch() {
   setInterval(() => {
     applyMemoryCaps();
-    if (mediaSessionActive) return;
-    if (isMemorySaverOn() && getResidentMemoryMB() >= 82) {
-      // Not while scrolling/typing: wait until the user pauses
-      if (userIsInteracting()) return;
-      trimProcessWorkingSets({ force: true });
-      return;
-    }
-    if (appInView()) return;
+    if (mediaSessionActive || appInView()) return;
     if (Date.now() - lastTrimAt >= HIDDEN_TRIM_INTERVAL_MS) trimProcessWorkingSets();
   }, 5 * 1000).unref();
 }
@@ -826,8 +832,10 @@ function watchPageHealth(win) {
         return;
       }
       markedHealthy = true;
-      writeStartupState({ pending: false, compat: COMPAT_LEVEL });
-      logLine("healthy, compat", COMPAT_LEVEL);
+      const streak = startupState.healthyStreak + 1;
+      const stepDown = COMPAT_LEVEL > 0 && streak >= HEALTHY_STARTS_TO_STEP_DOWN;
+      writeStartupState({ pending: false, compat: stepDown ? COMPAT_LEVEL - 1 : COMPAT_LEVEL, healthyStreak: stepDown ? 0 : streak });
+      logLine("healthy, compat", COMPAT_LEVEL, stepDown ? `(next start tries ${COMPAT_LEVEL - 1})` : `streak ${streak}`);
     }, HEALTHY_AFTER_MS);
   });
   wc.on("did-fail-load", (_e, code, description, url) => logLine("page failed to load", code, description, url));
@@ -1042,7 +1050,7 @@ function launchSplashWindow() {
     resizable: false,
     center: true,
     show: false,
-    backgroundColor: "#282b30",
+    backgroundColor: "#000000",
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
       nodeIntegration: false,
@@ -1146,15 +1154,6 @@ function registerIpcHandlers(backend) {
   });
 
   ipcMain.on("DISCORD_SPLASH_SCREEN_READY", (event) => {
-    let quotes = ["Optimizing the People", "Satisfying the Constraints"];
-    try {
-      const quotesPath = path.join(__dirname, "..", "assets", "data", "quotes_copy.json");
-      if (fs.existsSync(quotesPath)) {
-        quotes = JSON.parse(fs.readFileSync(quotesPath, "utf8"));
-      }
-    } catch (_) {}
-    const randomQuote = quotes[Math.floor(Math.random() * quotes.length)];
-    event.sender.send("DISCORD_SPLASH_SCREEN_QUOTE", randomQuote);
     event.sender.send("DISCORD_SPLASH_UPDATE_STATE", { status: "checking-for-updates" });
 
     setTimeout(() => {
@@ -1522,10 +1521,7 @@ function registerIpcHandlers(backend) {
     const on = Boolean(enabled);
     setSetting("MEMORY_SAVER", on);
     applyMemoryCaps({ force: true });
-    if (on) {
-      trimProcessWorkingSets({ force: true });
-      setTimeout(() => trimProcessWorkingSets({ force: true }), 600);
-    }
+    if (on) trimProcessWorkingSets({ force: true });
     webContentsSend("MEMORY_SAVER_CHANGED", on);
     event.returnValue = isMemorySaverOn();
   });
@@ -1634,12 +1630,15 @@ if (!gotSingleInstanceLock) {
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   // Cleared once the window has run for a while (watchPageHealth) or on a normal quit
-  writeStartupState({ pending: true, compat: COMPAT_LEVEL });
+  writeStartupState({ pending: true, compat: COMPAT_LEVEL, healthyStreak: startupState.healthyStreak });
   logLine(`start v${app.getVersion()}`, `windows ${os.release()}`, `compat ${COMPAT_LEVEL}`, `gpu ${isGpuAccelerationEnabled() ? "on" : "off"}`);
   app.on("child-process-gone", (_e, details) => {
     logLine("process gone", details);
-    // The graphics part crashing (driver or antivirus): turn acceleration off
-    if (details.type === "GPU" && details.reason !== "clean-exit" && !isQuitting && COMPAT_LEVEL < 2) relaunchSafer(`gpu ${details.reason}`);
+    // The graphics part crashing while the app opens (driver or antivirus):
+    // next mode. Later on Chromium restarts it by itself, nothing to change.
+    if (details.type === "GPU" && details.reason !== "clean-exit" && !isQuitting && COMPAT_LEVEL < 2 && Date.now() - STARTED_AT < 60 * 1000) {
+      relaunchSafer(`gpu ${details.reason}`);
+    }
   });
   // Only the installed app claims eco:// (a dev checkout would steal the links)
   if (app.isPackaged) app.setAsDefaultProtocolClient(DEEP_LINK_PROTOCOL);
@@ -1708,7 +1707,7 @@ app.on("will-quit", () => {
     globalShortcut.unregisterAll();
   } catch (_) {}
   // A normal quit is not a failed start
-  if (gotSingleInstanceLock && !markedHealthy) writeStartupState({ pending: false, compat: COMPAT_LEVEL });
+  if (gotSingleInstanceLock && !markedHealthy) writeStartupState({ pending: false, compat: COMPAT_LEVEL, healthyStreak: startupState.healthyStreak });
 });
 
 process.on("uncaughtException", (err) => logLine("uncaught exception:", String((err && err.stack) || err).slice(0, 1500)));
