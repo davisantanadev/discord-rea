@@ -315,7 +315,24 @@ class Store {
     } catch {}
   }
 
+  // While in a call: a sign of life every 15 s, so the server can tell when this
+  // app vanished (killed, asleep, offline) and take the person out of the call.
+  startVoiceKeepalive() {
+    if (this.voiceKeepalive) return;
+    this.voiceKeepalive = setInterval(async () => {
+      const v = this.state.voice;
+      if (!v.connectedChannelId || v.dmCall || !this.state.auth.isAuthenticated) return;
+      const res = await NativeBridge.rpc("voicePing", {}).catch(() => null);
+      // The server dropped us (the PC slept, the connection was gone for a while)
+      if (res?.ok && res.inRoom === false && v.connectedChannelId) {
+        await this.leaveVoiceChannel().catch(() => {});
+        this.onPermissionNotice?.("Você foi desconectado da call (a conexão caiu por um tempo). Entre de novo.");
+      }
+    }, 15000);
+  }
+
   async init() {
+    this.startVoiceKeepalive();
     NativeBridge.onUnauthenticated = () => this.handleSessionExpired();
     NativeBridge.onEmailNotVerified = () => this.showEmailGate();
     if (this.state.auth.isAuthenticated) {

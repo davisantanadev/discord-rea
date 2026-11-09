@@ -266,6 +266,24 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     exported.ok && exported.data.messages.some((m) => m.text === secret) && !JSON.stringify(exported.data).includes("password_hash") && !JSON.stringify(exported.data).includes("scrypt$")
   );
 
+  // ---- Calls: nobody stays in a call as a ghost ----------------------------------
+  const voiceCh = server.db.prepare(`SELECT id FROM channels WHERE guild_id = ? AND type = 'voice' LIMIT 1`).get(guildId);
+  const joinedCall = await rpc(port, "joinVoiceChannel", { guildId, channelId: voiceCh?.id }, tokenPeer);
+  const roomHas = (uid) => Boolean(server.voiceRooms.get(voiceCh?.id)?.has(uid));
+  check("Entrar na call funciona", joinedCall.ok && roomHas(regPeer.user.id));
+  const pingOk = await rpc(port, "voicePing", {}, tokenPeer);
+  check("Sinal de vida da call responde que a pessoa está nela", pingOk.ok && pingOk.inRoom === true);
+  server.sweepVoiceGhosts(Date.now() + 20_000);
+  check("Quem manda sinal de vida não é tirado da call", roomHas(regPeer.user.id));
+  server.sweepVoiceGhosts(Date.now() + 60_000);
+  check("Sem sinal de vida por 45 s a pessoa sai da call", !roomHas(regPeer.user.id));
+  const pingGone = await rpc(port, "voicePing", {}, tokenPeer);
+  check("Depois de sair, o sinal de vida avisa que não está mais na call", pingGone.ok && pingGone.inRoom === false);
+  await rpc(port, "joinVoiceChannel", { guildId, channelId: voiceCh?.id }, tokenAuthor);
+  server.sweepVoiceGhosts(Date.now() + 120_000);
+  check("Cliente antigo (nunca mandou sinal) só sai ao fechar a conexão", roomHas(regAuthor.user.id));
+  await rpc(port, "leaveVoiceChannel", {}, tokenAuthor);
+
   // ---- Feedback to the administrator --------------------------------------------
   const fbAnon = await rpc(port, "sendFeedback", { kind: "bug", message: "sem login nenhum" }, null);
   check("Enviar feedback exige login", !fbAnon.ok && fbAnon.status === 401);

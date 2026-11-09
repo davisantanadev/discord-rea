@@ -8348,3 +8348,53 @@ body.call-fullscreen .dm-call-panel.stream-focus {
   background: color-mix(in srgb, var(--status-yellow, #f0b232) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--status-yellow, #f0b232) 50%, transparent);
 }
+
+/* ===== Ajustes: lista de opções legível, ícone do servidor fixo, foto na call ===== */
+/* The open list of a dropdown is drawn by the system: without a color of its own
+   it came out white with light text. It follows each theme now. */
+select option,
+select optgroup {
+  background-color: var(--bg-floating, #1e1f22);
+  color: var(--text-normal, #dbdee1);
+}
+.guilds-rail img,
+.guilds-rail video,
+.guild-icon-img {
+  -webkit-user-drag: none;
+  user-select: none;
+}
+/* Someone in a call of this server */
+.guild-call-avatar {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--bg-guilds);
+  background: var(--bg-guilds);
+  overflow: hidden;
+  z-index: 2;
+  pointer-events: none;
+}
+.guild-call-avatar .avatar-wrap {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  font-size: 9px;
+}
+/* The top-right corner is for that photo: my own "connected" mark and the
+   unread counter move to the bottom corners */
+.guilds-rail .guild-voice-badge {
+  top: auto;
+  bottom: -4px;
+  right: auto;
+  left: -4px;
+  width: 18px;
+  height: 18px;
+}
+.guilds-rail .guild-badge {
+  top: auto;
+  bottom: -4px;
+  right: -4px;
+}

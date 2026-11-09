@@ -793,6 +793,17 @@ function renderGuildsRail(state) {
     .map((g) => {
       const isActive = state.navigation.view === "guild" && state.navigation.activeGuildId === g.id;
       const hasVoice = state.voice.connectedGuildId === g.id;
+      // Someone in a call of this server: their photo sits on the icon's top-right corner
+      const inCall = [];
+      for (const ch of g.channels || []) {
+        if (ch.type !== "voice") continue;
+        for (const part of ch.voiceParticipants || []) if (part?.userId && !inCall.includes(part.userId)) inCall.push(part.userId);
+      }
+      const callUserId = inCall.find((id) => id !== state.auth.currentUserId) || inCall[0];
+      const callUser = callUserId ? state.users[callUserId] : null;
+      const callAvatar = callUser
+        ? `<span class="guild-call-avatar" title="${inCall.length} na call" data-testid="guild-call-avatar">${renderAvatar(callUser, "")}</span>`
+        : "";
       const muted = store.isGuildMuted(g.id);
       const classes = [
         "guild-item-wrap",
@@ -820,6 +831,7 @@ function renderGuildsRail(state) {
             }</div>
             ${g.unreadCount > 0 && !isActive ? `<span class="guild-badge" data-testid="guild-unread-badge">${g.unreadCount > 99 ? "99+" : g.unreadCount}</span>` : ""}
             ${hasVoice ? `<span class="guild-voice-badge" title="Conectado em Voz">${Icons.speaker}</span>` : ""}
+            ${callAvatar}
             ${g.mentions > 0 ? `<span class="guild-badge">${g.mentions}</span>` : ""}
           </button>
         </div>
@@ -7806,8 +7818,8 @@ function renderChangelogEntries(entries) {
 function renderWhatsNewSettingsPanel() {
   return `
     <h2 class="settings-title">Novidades</h2>
-    <p class="setting-desc">Tudo que mudou no Huddle, da versão mais nova para a mais antiga.</p>
-    <div class="changelog-list" data-testid="changelog-list">${renderChangelogEntries(CHANGELOG)}</div>
+    <p class="setting-desc">As 3 últimas atualizações do Huddle.</p>
+    <div class="changelog-list" data-testid="changelog-list">${renderChangelogEntries(CHANGELOG.slice(0, 3))}</div>
   `;
 }
 
@@ -7900,7 +7912,7 @@ function renderWhatsNewModal() {
         </header>
         <div class="legal-reader-body whatsnew-body">${renderChangelogEntries(entries)}</div>
         <footer class="legal-reader-foot">
-          <button type="button" class="btn btn-secondary" data-action="whatsnew-history">Ver histórico completo</button>
+          <span></span>
           <button type="button" class="btn btn-primary" data-action="close-whatsnew">Entendi</button>
         </footer>
       </div>
@@ -7923,10 +7935,15 @@ function checkWhatsNew() {
   if (!seen) return;
   const entries = changelogSince(seen);
   if (entries.length) {
-    uiState.whatsNew = entries.slice(0, 4);
+    uiState.whatsNew = entries.slice(0, 3);
     renderApp();
   }
 }
+
+// The server icons are not draggable (the picture used to come loose with the mouse)
+document.addEventListener("dragstart", (e) => {
+  if (e.target instanceof Element && e.target.closest(".guilds-rail, .guild-icon-img")) e.preventDefault();
+});
 
 const PRIVACY_POLICY_VERSION_LABEL = "1.0";
 
@@ -9289,11 +9306,6 @@ async function handleGlobalClick(e) {
         uiState.whatsNew = null;
         renderApp();
       }
-      break;
-    case "whatsnew-history":
-      uiState.whatsNew = null;
-      uiState.settingsOverlay = { type: "user", tab: "whatsnew" };
-      renderApp();
       break;
     case "feedback-toggle-read": {
       const id = btn.getAttribute("data-id");

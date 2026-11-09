@@ -3,6 +3,18 @@
 // o que mudou no código. Ao publicar uma versão nova, acrescente a entrada aqui.
 export const CHANGELOG = [
   {
+    version: "1.2.30",
+    date: "2026-11-09",
+    title: "Call, ícone do servidor e acabamentos",
+    items: [
+      "Quem fecha o app (ou perde a conexão) sai sozinho da call, sem ficar aparecendo nela.",
+      "Ícone do servidor com a foto de quem está em call no canto superior direito.",
+      "O ícone do servidor não pode mais ser arrastado com o mouse.",
+      "Listas de opções (como o tipo de feedback) com letra legível em todos os temas.",
+      "Novidades mostra só as 3 últimas atualizações."
+    ]
+  },
+  {
     version: "1.2.29",
     date: "2026-11-09",
     title: "Feedback, novidades e transmissão",

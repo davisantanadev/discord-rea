@@ -35,6 +35,11 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ACTIVITY_STALE_MS = 3 * 60 * 1000;
 // How long a closed app still counts as open (a reconnect in between is not "offline")
 const PRESENCE_GRACE_MS = 10 * 1000;
+// People in a call send a sign of life every ~15 s; without one for this long
+// (app killed, PC asleep, network gone) they are taken out of the call. Clients
+// that never send it (older versions) are only removed when their connection closes.
+const VOICE_PING_STALE_MS = 45 * 1000;
+const VOICE_SWEEP_MS = 15 * 1000;
 const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 
 // Real-time events: the app trades its session for a one-use ticket that lives
@@ -407,6 +412,9 @@ class DiscordBackendServer {
     this.openStreams = new Map(); // userId -> number of open streams
     this.offlineTimers = new Map(); // userId -> pending "went offline" timer
     this.voiceRooms = new Map();
+    this.voicePings = new Map(); // userId -> last sign of life from the call
+    this.voiceSweepTimer = setInterval(() => this.sweepVoiceGhosts(), VOICE_SWEEP_MS);
+    this.voiceSweepTimer.unref?.();
     // Server mute/deafen set by moderators, kept per server while the backend runs:
     // `${guildId}:${userId}` -> { serverMuted, serverDeafened }
     this.serverVoiceFlags = new Map();
@@ -1280,6 +1288,19 @@ class DiscordBackendServer {
     this.offlineTimers.delete(userId);
     this.openStreams.set(userId, (this.openStreams.get(userId) || 0) + 1);
     if (!wasOpen) this.presenceChanged(userId);
+  }
+
+  // Takes out of their call anyone who stopped sending signs of life
+  sweepVoiceGhosts(now = Date.now()) {
+    for (const room of this.voiceRooms.values()) {
+      for (const userId of Array.from(room.keys())) {
+        const last = this.voicePings.get(userId);
+        if (last && now - last > VOICE_PING_STALE_MS) {
+          this.voicePings.delete(userId);
+          this.handleAction("leaveVoiceChannel", { actorId: userId }).catch(() => {});
+        }
+      }
+    }
   }
 
   // A short grace period: a dropped connection that comes right back is not "offline"
@@ -4051,6 +4072,7 @@ class DiscordBackendServer {
         const deniedVoice = this.channelPermissionError(actorId, channelId, "CONNECT_VOICE", "Você não tem permissão para entrar neste canal de voz.");
         if (deniedVoice) return deniedVoice;
 
+        this.voicePings.delete(actorId);
         for (const [chId, room] of this.voiceRooms.entries()) {
           if (room.has(actorId)) {
             room.delete(actorId);
@@ -4141,8 +4163,19 @@ class DiscordBackendServer {
       }
 
       case "RTC_LEAVE_VOICE":
+      // Sign of life while in a call; answers whether the person is still in it
+      case "voicePing": {
+        const actorId = this.resolveUserId(params.actorId || params.userId);
+        if (!actorId) return { ok: false, status: 401, error: "Autenticação necessária." };
+        let inRoom = false;
+        for (const room of this.voiceRooms.values()) if (room.has(actorId)) inRoom = true;
+        if (inRoom) this.voicePings.set(actorId, Date.now());
+        return { ok: true, inRoom };
+      }
+
       case "leaveVoiceChannel": {
         const actorId = this.resolveUserId(params.actorId || params.userId);
+        this.voicePings.delete(actorId);
         const affectedChannels = [];
         for (const [chId, room] of this.voiceRooms.entries()) {
           if (room.has(actorId)) {
@@ -4902,6 +4935,7 @@ class DiscordBackendServer {
   }
 
   close() {
+    clearInterval(this.voiceSweepTimer);
     for (const res of this.sseClients) {
       try {
         res.end();
