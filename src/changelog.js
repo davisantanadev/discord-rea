@@ -1,0 +1,96 @@
+// Histórico de versões mostrado em Configurações > Novidades e, uma vez, depois
+// de cada atualização. Mais recente primeiro. Escreva o que a pessoa nota, não
+// o que mudou no código. Ao publicar uma versão nova, acrescente a entrada aqui.
+export const CHANGELOG = [
+  {
+    version: "1.2.29",
+    date: "2026-11-09",
+    title: "Feedback, novidades e transmissão",
+    items: [
+      "Novo botão de Feedback e sugestões nas Configurações: a mensagem chega só para o administrador do Huddle.",
+      "Nova aba Novidades com o histórico de tudo que mudou, e um aviso depois de cada atualização.",
+      "Rolagem da Política de Privacidade e dos Termos mais fluida.",
+      "Transmissão de tela: o app avisa quando a aceleração de hardware está desligada (ela limita a 60/120 FPS) e liga com um clique.",
+      "O app registra no log, a cada transmissão, quantos quadros por segundo foram capturados e enviados."
+    ]
+  },
+  {
+    version: "1.2.28",
+    date: "2026-11-09",
+    title: "Leitor de Política e Termos",
+    items: [
+      "Política de Privacidade e Termos de Uso em um card com abas, barra de progresso e rolagem.",
+      "Corrigido um erro de estilo que desarrumava a tela Privacidade e dados, o cronômetro da call e as linhas do tema Kamui."
+    ]
+  },
+  {
+    version: "1.2.27",
+    date: "2026-11-08",
+    title: "Privacidade e dados (LGPD)",
+    items: [
+      "Política de Privacidade e Termos de Uso, com aceite no cadastro (18 anos ou mais).",
+      "Configurações > Privacidade e dados: baixar todos os seus dados, excluir a conta e ocultar o seu IP nas chamadas.",
+      "Mensagens, enquetes e anexos criptografados no servidor; backups criptografados.",
+      "Login salvo no PC protegido pelo cofre do Windows.",
+      "Som quando alguém entra na call do servidor e cronômetro hh:mm:ss ao lado do nome da call."
+    ]
+  },
+  {
+    version: "1.2.26",
+    date: "2026-11-07",
+    title: "Volta ao motor estável",
+    items: ["Corrigida a tela branca ao abrir (o app voltou a usar o motor anterior).", "A foto vira a tela na call da DM."]
+  },
+  {
+    version: "1.2.25",
+    date: "2026-11-07",
+    title: "Call da DM, GIFs e FPS",
+    items: ["Tela na call da DM.", "Ajustes no FPS da transmissão.", "GIFs da KLIPY.", "Sem eco da própria voz."]
+  },
+  {
+    version: "1.2.24",
+    date: "2026-11-06",
+    title: "Tema desde a abertura",
+    items: ["O tema certo aparece desde a primeira tela.", "Amigo só pelo @username exato.", "Linhas divisórias do tema Kamui."]
+  },
+  {
+    version: "1.2.23",
+    date: "2026-11-06",
+    title: "Abertura, fixadas e enquadramento",
+    items: [
+      "Tela de abertura do Huddle.",
+      "Mensagem fixada.",
+      "Enquadrar a imagem do servidor.",
+      "Modo economia de memória travado em um limite fixo."
+    ]
+  },
+  {
+    version: "1.2.22",
+    date: "2026-11-05",
+    title: "GIFs e membros",
+    items: ["GIFs sempre rodando.", "Emoji instantâneo.", "Membros organizados por cargo.", "Atualização sem tela branca."]
+  },
+  {
+    version: "1.2.16",
+    date: "2026-11-04",
+    title: "Segurança nas atualizações",
+    items: ["Atualizações assinadas: o app só instala versões oficiais.", "Modo seguro na abertura e menos alertas de antivírus."]
+  },
+  {
+    version: "1.2.11",
+    date: "2026-11-02",
+    title: "Agora é Huddle",
+    items: ["O app foi renomeado para Huddle, com instalador em janela."]
+  }
+];
+
+export function changelogSince(version) {
+  const toNum = (v) => String(v || "0").split(".").map((n) => Number(n) || 0);
+  const newer = (a, b) => {
+    const x = toNum(a);
+    const y = toNum(b);
+    for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+    return false;
+  };
+  return CHANGELOG.filter((entry) => newer(entry.version, version));
+}

@@ -78,6 +78,17 @@ Titulares: só **usuários adultos** (18+), com confirmação no cadastro. Nenhu
 | Dados | contadores de limite (memória), registros do sistema, `privacy_log` (evento + hash irreversível do id) |
 | Retenção | registros do sistema 30 dias; `privacy_log` 5 anos sem identificar o titular |
 
+## A009 — Feedback e sugestões
+
+| Campo | Conteúdo |
+|---|---|
+| Finalidade | receber sugestões e relatos de problemas de quem usa o app |
+| Base legal | Art. 7º, I (consentimento: só existe se a pessoa enviar) |
+| Dados | texto escrito, tipo, versão do app, data, vínculo com a conta |
+| Acesso | somente a conta do administrador (e-mail confirmado) |
+| Retenção | até o administrador apagar ou a pessoa excluir a conta (cascata); entra no "Baixar meus dados" |
+| Segurança | texto criptografado no banco (AES-256-GCM); limite de 5 envios por hora por conta |
+
 ## A008 — Busca de GIFs
 
 | Campo | Conteúdo |

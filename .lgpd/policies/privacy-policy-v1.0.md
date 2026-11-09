@@ -28,6 +28,7 @@ O Huddle é um projeto pessoal, sem fins lucrativos. Mesmo assim, ele segue a LG
 | **Conteúdo**: mensagens, anexos, reações, enquetes, respostas em tópicos, mensagens fixadas | Entregar suas mensagens a quem pode lê-las | Execução de contrato (Art. 7º, V) |
 | **Relações**: amizades, pedidos, bloqueios, notas pessoais (visíveis só para você), servidores, cargos e apelidos | Fazer o app funcionar como você configurou | Execução de contrato (Art. 7º, V) |
 | **Atividade** (opcional): jogo que você está jogando e música do Spotify | Mostrar "jogando" ou "ouvindo" no seu perfil, se você ativar | Consentimento (Art. 7º, I): você liga e desliga nas configurações |
+| **Feedback** (opcional): o que você escrever em "Feedback e sugestões", o tipo e a versão do app | Receber suas sugestões e relatos de problemas (só o administrador lê; guardado criptografado e apagado junto com a conta) | Consentimento (Art. 7º, I): você só envia se quiser |
 | **Segurança**: datas de login e das sessões, tentativas de login, registro de pedidos de privacidade | Proteger sua conta, impedir abuso e provar o atendimento aos seus pedidos | Legítimo interesse (Art. 7º, IX) e exercício de direitos (Art. 7º, VI) |
 
 **Voz, vídeo e tela não são gravados.** Eles vão direto entre os participantes da chamada (ou pelo nosso servidor de retransmissão, que não guarda nada).

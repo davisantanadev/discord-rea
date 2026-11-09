@@ -856,6 +856,19 @@ class Store {
     return NativeBridge.rpc("exportMyData", {});
   }
 
+  async sendFeedback({ kind, message }) {
+    const appVersion = (typeof window !== "undefined" && window.DiscordNative?.app?.getVersion?.()) || "";
+    return NativeBridge.rpc("sendFeedback", { kind, message, appVersion });
+  }
+
+  async listFeedback() {
+    return NativeBridge.rpc("listFeedback", {});
+  }
+
+  async updateFeedback(id, change) {
+    return NativeBridge.rpc("updateFeedback", { id, ...change });
+  }
+
   async deleteMyAccount({ currentPassword, confirm }) {
     const res = await NativeBridge.rpc("deleteMyAccount", { currentPassword, confirm });
     if (!res.ok) return res;
@@ -1856,7 +1869,31 @@ class Store {
       this.state.screenShares[`${channelId}:${meId}`] = res.share;
     }
     this.notify();
+    this.logShareDiagnostics(Number(fps) || 30, resolution);
     return { ok: true, stream: cap.stream, trackCount: ScreenShare.getActiveTrackCount(), fps: Number(fps) || 30, resolution };
+  }
+
+  // Writes to huddle.log what the share really delivered (asked / granted /
+  // captured / encoded / what held it back), 8 and 25 seconds in
+  logShareDiagnostics(requestedFps, resolution) {
+    const log = typeof window !== "undefined" ? window.DiscordNative?.app?.log : null;
+    if (!log) return;
+    const gpu = NativeBridge.getGpuAcceleration() ? "on" : "off";
+    for (const afterMs of [8000, 25000]) {
+      setTimeout(async () => {
+        if (!this.state.voice.screenShareEnabled) return;
+        try {
+          const track = ScreenShare.getStream()?.getVideoTracks()[0];
+          const granted = Math.round(track?.getSettings?.().frameRate || 0);
+          const cap = ScreenShare.getStats();
+          const out = (await Voice.getOutboundVideoStats("screen")) || {};
+          log(
+            `share ${resolution} asked=${requestedFps}fps granted=${granted} captured=${cap.capturedFps} sent=${out.fps ?? "?"} ` +
+              `size=${out.width || cap.width}x${out.height || cap.height} encoder=${out.encoder || "?"} limit=${out.limitedBy || "?"} gpu=${gpu}`
+          );
+        } catch (_) {}
+      }, afterMs);
+    }
   }
 
   async stopScreenShare() {

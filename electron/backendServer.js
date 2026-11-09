@@ -98,6 +98,13 @@ const ACTOR_PARAM_KEYS = ["actorId", "userId", "currentUserId", "fromUserId", "a
 // material version makes everyone agree again before using the app.
 const PRIVACY_POLICY_VERSION = "1.0";
 
+// Feedback/suggestions from "Configurações > Feedback" reach only this account
+// (and only once its e-mail is confirmed); nobody else can list them.
+const DEFAULT_ADMIN_EMAIL = "davwits@gmail.com";
+const FEEDBACK_KINDS = new Set(["sugestao", "bug", "elogio", "outro"]);
+const FEEDBACK_MAX_CHARS = 2000;
+const FEEDBACK_PER_HOUR = 5;
+
 const UNVERIFIED_ALLOWED_ACTIONS = new Set([
   "acceptPrivacyPolicy",
   "exportMyData",
@@ -608,6 +615,15 @@ class DiscordBackendServer {
       detail TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL
     )`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS feedback (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      message TEXT NOT NULL,
+      app_version TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      read_at INTEGER
+    )`);
     // Per-server nickname ("Editar perfil por servidor") and whether members of
     // that server who are not friends may open a DM ("Config. de privacidade")
     addCol("guild_members", "nickname", "TEXT NOT NULL DEFAULT ''");
@@ -1027,6 +1043,7 @@ class DiscordBackendServer {
       // Agreed to the current privacy policy/terms and confirmed being an adult
       policyAccepted: row.policy_version_accepted === PRIVACY_POLICY_VERSION && Boolean(row.adult_confirmed),
       policyVersion: PRIVACY_POLICY_VERSION,
+      isAppAdmin: this.isAppAdminRow(row),
       isBot: false
     };
   }
@@ -1203,6 +1220,10 @@ class DiscordBackendServer {
       directConversations: db.prepare(`SELECT COUNT(*) AS n FROM dm_channels WHERE user1_id = ? OR user2_id = ?`).get(userId, userId).n,
       messages,
       threadReplies,
+      feedbackSent: db
+        .prepare(`SELECT kind, message, app_version, created_at FROM feedback WHERE user_id = ? ORDER BY created_at`)
+        .all(userId)
+        .map((f) => ({ kind: f.kind, message: this.sealer.open(f.message), appVersion: f.app_version, at: new Date(f.created_at).toISOString() })),
       activities: pick(`SELECT * FROM user_activities WHERE user_id = ?`),
       sessions: pick(`SELECT created_at, last_seen_at, expires_at, revoked FROM sessions WHERE user_id = ?`).map((s) => ({
         createdAt: new Date(s.created_at).toISOString(),
@@ -1217,11 +1238,18 @@ class DiscordBackendServer {
     };
   }
 
+  // The app's administrator: the configured e-mail, confirmed
+  isAppAdminRow(row) {
+    const admin = String(this.config?.adminEmail || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
+    return Boolean(row) && Boolean(row.email_verified) && String(row.email || "").trim().toLowerCase() === admin;
+  }
+
   serializePublicUser(row) {
     const full = this.serializeUser(row);
     if (!full) return null;
     delete full.email;
     delete full.emailVerified;
+    delete full.isAppAdmin;
     full.status = this.visibleStatus(row.id, row.status);
     return full;
   }
@@ -3360,6 +3388,63 @@ class DiscordBackendServer {
           .run(PRIVACY_POLICY_VERSION, Date.now(), actorId);
         this.logPrivacyEvent(actorId, "POLICY_ACCEPTED", `v${PRIVACY_POLICY_VERSION}`);
         return { ok: true, user: this.serializeUser(this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId)) };
+      }
+
+      // Feedback/suggestion to the app's administrator
+      case "sendFeedback": {
+        const actorId = this.resolveUserId(params.actorId || params.userId);
+        if (!actorId) return { ok: false, status: 401, error: "Autenticação necessária." };
+        const kind = FEEDBACK_KINDS.has(String(params.kind)) ? String(params.kind) : "outro";
+        const message = String(params.message || "").trim();
+        if (message.length < 5) return { ok: false, status: 400, error: "Escreva pelo menos algumas palavras." };
+        if (message.length > FEEDBACK_MAX_CHARS) return { ok: false, status: 400, error: `Máximo de ${FEEDBACK_MAX_CHARS} caracteres.` };
+        const recent = this.db
+          .prepare(`SELECT COUNT(*) AS n FROM feedback WHERE user_id = ? AND created_at > ?`)
+          .get(actorId, Date.now() - 3600_000).n;
+        if (recent >= FEEDBACK_PER_HOUR) return { ok: false, status: 429, error: "Você já enviou vários feedbacks agora há pouco. Tente de novo daqui a um tempo." };
+        this.db
+          .prepare(`INSERT INTO feedback (id, user_id, kind, message, app_version, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+          .run(`fb_${crypto.randomUUID()}`, actorId, kind, this.sealer.seal(message), String(params.appVersion || "").slice(0, 20), Date.now());
+        return { ok: true };
+      }
+
+      // Only the administrator's account can read what people sent
+      case "listFeedback": {
+        const actorId = this.resolveUserId(params.actorId || params.userId);
+        if (!actorId) return { ok: false, status: 401, error: "Autenticação necessária." };
+        if (!this.isAppAdminRow(this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId))) {
+          return { ok: false, status: 403, error: "Sem permissão." };
+        }
+        const rows = this.db
+          .prepare(
+            `SELECT f.id, f.kind, f.message, f.app_version, f.created_at, f.read_at, u.username, u.display_name
+             FROM feedback f LEFT JOIN users u ON u.id = f.user_id ORDER BY f.created_at DESC LIMIT 300`
+          )
+          .all();
+        return {
+          ok: true,
+          items: rows.map((r) => ({
+            id: r.id,
+            kind: r.kind,
+            message: this.sealer.open(r.message),
+            appVersion: r.app_version,
+            createdAt: r.created_at,
+            read: Boolean(r.read_at),
+            from: r.display_name ? `${r.display_name} (@${r.username})` : r.username || "conta excluída"
+          }))
+        };
+      }
+
+      case "updateFeedback": {
+        const actorId = this.resolveUserId(params.actorId || params.userId);
+        if (!actorId) return { ok: false, status: 401, error: "Autenticação necessária." };
+        if (!this.isAppAdminRow(this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId))) {
+          return { ok: false, status: 403, error: "Sem permissão." };
+        }
+        const id = String(params.id || "");
+        if (params.remove) this.db.prepare(`DELETE FROM feedback WHERE id = ?`).run(id);
+        else this.db.prepare(`UPDATE feedback SET read_at = ? WHERE id = ?`).run(params.read === false ? null : Date.now(), id);
+        return { ok: true };
       }
 
       // "Baixar meus dados" (LGPD Art. 18, II and V): everything kept about the person, as JSON

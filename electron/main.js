@@ -855,6 +855,10 @@ function watchPageHealth(win) {
   const wc = win.webContents;
   let drawn = false;
   let blankReloads = 0;
+  // Lines the page wants in huddle.log (e.g. what a screen share really delivered)
+  ipcMain.on("ECO_RENDERER_LOG", (_e, message) => {
+    logLine("page:", String(message || "").slice(0, 400));
+  });
   ipcMain.on("ECO_RENDERER_READY", (event) => {
     if (event.sender !== wc || drawn) return;
     drawn = true;

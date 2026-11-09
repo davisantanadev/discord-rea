@@ -20,6 +20,7 @@ const DiscordNative = {
   app: {
     // Sent once the first screen is drawn (a white window never sends it)
     rendererReady: () => ipcRenderer.send("ECO_RENDERER_READY"),
+    log: (message) => ipcRenderer.send("ECO_RENDERER_LOG", String(message || "").slice(0, 400)),
     getReleaseChannel: () => ipcRenderer.sendSync("DISCORD_APP_GET_RELEASE_CHANNEL_SYNC"),
     getVersion: () => ipcRenderer.sendSync("DISCORD_APP_GET_HOST_VERSION_SYNC"),
     getBuildNumber: () => 348291,

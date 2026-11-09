@@ -21,6 +21,8 @@ não consegue mandar uma "atualização" falsa para ninguém.
 ## Passo a passo
 
 1. Suba a versão em `package.json` (e no `package-lock.json`).
+   Acrescente também a entrada da versão em `src/changelog.js` (aba Novidades e aviso
+   depois da atualização): escreva o que a pessoa nota, não o que mudou no código.
 2. Gere o app: `NO_SHORTCUT=1 npm run build:exe`
 3. Rode os testes: `npm test` e `npm run test:security`
 4. Monte e assine: `npm run release -- --notes "O que mudou"`

@@ -266,6 +266,35 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     exported.ok && exported.data.messages.some((m) => m.text === secret) && !JSON.stringify(exported.data).includes("password_hash") && !JSON.stringify(exported.data).includes("scrypt$")
   );
 
+  // ---- Feedback to the administrator --------------------------------------------
+  const fbAnon = await rpc(port, "sendFeedback", { kind: "bug", message: "sem login nenhum" }, null);
+  check("Enviar feedback exige login", !fbAnon.ok && fbAnon.status === 401);
+  const fbShort = await rpc(port, "sendFeedback", { kind: "bug", message: "oi" }, tokenAuthor);
+  check("Feedback vazio ou curto demais é recusado", !fbShort.ok);
+  const fbText = "Sugestão de teste " + crypto.randomBytes(6).toString("hex");
+  const fbSent = await rpc(port, "sendFeedback", { kind: "sugestao", message: fbText, appVersion: "9.9.9" }, tokenAuthor);
+  check("Feedback é aceito", fbSent.ok);
+  const fbRaw = server.db.prepare(`SELECT message FROM feedback WHERE user_id = ?`).get(regAuthor.user.id);
+  check("Feedback fica criptografado no banco", Boolean(fbRaw) && String(fbRaw.message).startsWith("enc1:") && !String(fbRaw.message).includes(fbText));
+  const fbListUser = await rpc(port, "listFeedback", {}, tokenPeer);
+  check("Quem não é o administrador não lê o feedback", !fbListUser.ok && fbListUser.status === 403);
+  const fbSelfAdmin = await rpc(port, "listFeedback", {}, tokenAuthor);
+  check("Nem o autor consegue listar a caixa", !fbSelfAdmin.ok && fbSelfAdmin.status === 403);
+  // Same e-mail as the administrator but not confirmed: still no access
+  server.db.prepare(`UPDATE users SET email = 'davwits@gmail.com', email_verified = 0 WHERE id = ?`).run(regPeer.user.id);
+  const fbUnverified = await rpc(port, "listFeedback", {}, tokenPeer);
+  check("E-mail de administrador sem confirmar não dá acesso", !fbUnverified.ok);
+  server.db.prepare(`UPDATE users SET email_verified = 1 WHERE id = ?`).run(regPeer.user.id);
+  const fbAdmin = await rpc(port, "listFeedback", {}, tokenPeer);
+  check("O administrador lê o feedback (descriptografado)", fbAdmin.ok && fbAdmin.items.some((i) => i.message === fbText && i.kind === "sugestao" && i.appVersion === "9.9.9"));
+  const meAdmin = await rpc(port, "getStateSnapshot", {}, tokenPeer);
+  check("Só a conta de administrador recebe a marca isAppAdmin", JSON.stringify(meAdmin).includes('"isAppAdmin":true') && !JSON.stringify(await rpc(port, "getStateSnapshot", {}, tokenAuthor)).includes('"isAppAdmin":true'));
+  let burst = null;
+  for (let i = 0; i < 6; i++) burst = await rpc(port, "sendFeedback", { kind: "outro", message: "mensagem de teste número " + i }, tokenAuthor);
+  check("Limite de envios por hora", burst && !burst.ok && burst.status === 429);
+  const fbExport = await rpc(port, "exportMyData", {}, tokenAuthor);
+  check("Feedback enviado aparece em Baixar meus dados", fbExport.ok && fbExport.data.feedbackSent.some((f) => f.message === fbText));
+
   const delNoPw = await rpc(port, "deleteMyAccount", { confirm: "EXCLUIR" }, tokenAuthor);
   check("Excluir conta exige a senha", !delNoPw.ok);
   const delNoWord = await rpc(port, "deleteMyAccount", { currentPassword: "falcao99dourado", confirm: "" }, tokenAuthor);
@@ -281,6 +310,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   const logged = db.prepare(`SELECT COUNT(*) AS n FROM privacy_log WHERE event = 'ACCOUNT_DELETED'`).get().n;
   const logLeaks = JSON.stringify(db.prepare(`SELECT * FROM privacy_log`).all()).includes(regAuthor.user.id);
   check("Exclusão fica registrada sem guardar quem era", logged === 1 && !logLeaks);
+  check("Excluir a conta apaga o feedback dela", server.db.prepare(`SELECT COUNT(*) AS n FROM feedback WHERE user_id = ?`).get(regAuthor.user.id).n === 0);
 
   // ---- Stylesheet ---------------------------------------------------------------
   // A brace left open swallows every rule after it (it hid the privacy screens in 1.2.27)

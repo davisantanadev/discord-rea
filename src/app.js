@@ -9,6 +9,7 @@ import { syncEmojiPicker, recordEmojiUse, isEmojiPickerOpen, emojiPickerTarget }
 import { attachMentionAutocomplete } from "./ui/mentions.js";
 import { Icons } from "./components/icons.js";
 import { PRIVACY_POLICY_HTML, TERMS_HTML, PRIVACY_CONTACT } from "./legal/documents.js";
+import { CHANGELOG, changelogSince } from "./changelog.js";
 import {
   NativeBridge,
   IntegrationMetadata,
@@ -3627,6 +3628,15 @@ function renderActiveModal(state) {
               <input type="checkbox" id="screenshare-audio-check" ${uiState.screenShareAudio ? "checked" : ""} />
               <span>Transmitir o som do PC junto (só ao compartilhar uma tela inteira)</span>
             </label>
+            ${
+              !NativeBridge.getGpuAcceleration() && uiState.screenShareFps >= 60
+                ? `<div class="screenshare-gpu-warning" data-testid="screenshare-gpu-warning">
+                    <strong>A aceleração de hardware está desligada.</strong>
+                    <span>Sem ela o vídeo é codificado pelo processador e costuma não chegar a 60 ou 120 FPS. Ligue para transmitir com mais fluidez (o app reinicia e você precisa entrar na call de novo).</span>
+                    <button type="button" class="btn btn-primary" data-action="enable-gpu-restart">Ligar e reiniciar</button>
+                  </div>`
+                : ""
+            }
             <p class="screenshare-quality-hint">Quanto maior a qualidade, mais internet de upload é usada (1080p a 60 FPS ≈ 9 Mbps; 120 FPS ≈ 17 Mbps por pessoa assistindo). A transmissão se ajusta sozinha se a conexão não aguentar.</p>
           </div>
           <div class="modal-footer">
@@ -5393,6 +5403,10 @@ function renderSettingsOverlay(state) {
     panelHtml = renderProfileSettingsPanel(me);
   } else if (tab === "privacy") {
     panelHtml = renderPrivacySettingsPanel();
+  } else if (tab === "whatsnew") {
+    panelHtml = renderWhatsNewSettingsPanel();
+  } else if (tab === "feedback") {
+    panelHtml = renderFeedbackSettingsPanel(me);
   } else {
     panelHtml = renderAccountSettingsPanel(me);
   }
@@ -5410,6 +5424,8 @@ function renderSettingsOverlay(state) {
           <button class="settings-nav-item ${tab === "appearance" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="appearance" data-testid="settings-tab-appearance">Aparência (${AVAILABLE_THEMES.length} Temas)</button>
           <button class="settings-nav-item ${tab === "voice" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="voice" data-testid="settings-tab-voice">Voz, Vídeo & Sons</button>
           <button class="settings-nav-item ${tab === "windows" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="windows" data-testid="settings-tab-windows">Windows & Memória</button>
+          <button class="settings-nav-item ${tab === "whatsnew" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="whatsnew" data-testid="settings-tab-whatsnew">Novidades</button>
+          <button class="settings-nav-item ${tab === "feedback" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="feedback" data-testid="settings-tab-feedback">Feedback e sugestões</button>
           <div style="height:1px;background:var(--divider-subtle);margin:8px 0;"></div>
           <button class="settings-nav-item danger" data-action="logout">Sair da Conta</button>
         </div>
@@ -5962,6 +5978,7 @@ export function renderApp() {
       ${renderSwitchAccountPrompt()}
       ${renderPolicyGate(state)}
       ${renderLegalViewer()}
+      ${renderWhatsNewModal()}
     </div>
   `);
 
@@ -6254,6 +6271,28 @@ function bindFormEvents() {
   }
 
   // Register Form
+  const feedbackForm = document.getElementById("feedback-form");
+  if (feedbackForm) {
+    const area = feedbackForm.querySelector("textarea");
+    const counter = feedbackForm.querySelector("[data-feedback-count]");
+    area?.addEventListener("input", () => {
+      if (counter) counter.textContent = `${area.value.length} / 2000`;
+    });
+    feedbackForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(feedbackForm);
+      uiState.feedbackBusy = true;
+      uiState.feedbackNotice = null;
+      renderApp();
+      const res = await store.sendFeedback({ kind: fd.get("kind"), message: fd.get("message") });
+      uiState.feedbackBusy = false;
+      uiState.feedbackNotice = res.ok
+        ? { ok: true, msg: "Enviado! Obrigado por ajudar a melhorar o Huddle." }
+        : { ok: false, msg: res.error || "Não foi possível enviar agora." };
+      renderApp();
+    });
+  }
+
   const deleteForm = document.getElementById("delete-account-form");
   if (deleteForm) {
     deleteForm.addEventListener("submit", async (e) => {
@@ -7750,6 +7789,147 @@ function renderSwitchAccountPrompt() {
 // ==========================================================================
 // Privacy (LGPD): documents, agreement, "Baixar meus dados", "Excluir minha conta"
 // ==========================================================================
+// ---- Novidades (histórico de versões) e Feedback ------------------------------
+function renderChangelogEntries(entries) {
+  return entries
+    .map(
+      (e) => `
+      <section class="changelog-entry">
+        <header><span class="changelog-version">v${escapeHtml(e.version)}</span><span class="changelog-date">${escapeHtml(e.date)}</span></header>
+        <h4>${escapeHtml(e.title)}</h4>
+        <ul>${e.items.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>
+      </section>`
+    )
+    .join("");
+}
+
+function renderWhatsNewSettingsPanel() {
+  return `
+    <h2 class="settings-title">Novidades</h2>
+    <p class="setting-desc">Tudo que mudou no Huddle, da versão mais nova para a mais antiga.</p>
+    <div class="changelog-list" data-testid="changelog-list">${renderChangelogEntries(CHANGELOG)}</div>
+  `;
+}
+
+const FEEDBACK_KIND_LABELS = { sugestao: "Sugestão", bug: "Problema", elogio: "Elogio", outro: "Outro" };
+
+function renderFeedbackSettingsPanel(me) {
+  const f = uiState.feedbackNotice;
+  const notice = f ? `<div class="form-hint" style="color:${f.ok ? "var(--status-green)" : "var(--status-red)"};margin-top:8px;">${escapeHtml(f.msg)}</div>` : "";
+  const inbox = me?.isAppAdmin ? renderFeedbackInbox() : "";
+  return `
+    <h2 class="settings-title">Feedback e sugestões</h2>
+    <div class="privacy-panel">
+      <section class="privacy-card">
+        <h3>Fale com o administrador</h3>
+        <p>Achou um problema ou tem uma ideia? A mensagem chega só para o administrador do Huddle. Ela é guardada criptografada e some se você excluir a conta.</p>
+        <form id="feedback-form" class="feedback-form" data-testid="feedback-form">
+          <select name="kind" class="select-input" aria-label="Tipo">
+            ${Object.entries(FEEDBACK_KIND_LABELS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}
+          </select>
+          <textarea name="message" rows="6" maxlength="2000" required placeholder="Escreva aqui o que você quer contar…" aria-label="Mensagem"></textarea>
+          <div class="feedback-actions">
+            <span class="feedback-count" data-feedback-count>0 / 2000</span>
+            <button type="submit" class="btn btn-primary" ${uiState.feedbackBusy ? "disabled" : ""}>${uiState.feedbackBusy ? "Enviando…" : "Enviar"}</button>
+          </div>
+        </form>
+        ${notice}
+      </section>
+      ${inbox}
+    </div>
+  `;
+}
+
+function renderFeedbackInbox() {
+  const items = uiState.feedbackInbox;
+  if (!items) return `<section class="privacy-card"><h3>Caixa de feedback</h3><p>Carregando…</p></section>`;
+  const unread = items.filter((i) => !i.read).length;
+  return `
+    <section class="privacy-card" data-testid="feedback-inbox">
+      <h3>Caixa de feedback <span class="feedback-badge">${unread} novo${unread === 1 ? "" : "s"}</span></h3>
+      <p>Só você vê esta caixa (conta de administrador).</p>
+      ${
+        items.length
+          ? items
+              .map(
+                (i) => `
+        <article class="feedback-item ${i.read ? "" : "unread"}" data-key="fb-${escapeHtml(i.id)}">
+          <header>
+            <strong>${escapeHtml(FEEDBACK_KIND_LABELS[i.kind] || i.kind)}</strong>
+            <span>${escapeHtml(i.from)} · v${escapeHtml(i.appVersion || "?")} · ${escapeHtml(new Date(i.createdAt).toLocaleString("pt-BR"))}</span>
+          </header>
+          <p>${escapeHtml(i.message)}</p>
+          <div class="feedback-item-actions">
+            <button type="button" class="btn btn-secondary" data-action="feedback-toggle-read" data-id="${escapeHtml(i.id)}">${i.read ? "Marcar como não lido" : "Marcar como lido"}</button>
+            <button type="button" class="btn btn-secondary" data-action="feedback-delete" data-id="${escapeHtml(i.id)}">Apagar</button>
+          </div>
+        </article>`
+              )
+              .join("")
+          : `<p class="privacy-note">Nenhuma mensagem ainda.</p>`
+      }
+    </section>
+  `;
+}
+
+async function loadFeedbackInbox() {
+  const res = await store.listFeedback();
+  if (res.ok) {
+    uiState.feedbackInbox = res.items;
+    renderApp();
+  }
+}
+
+// Once after each update: what changed since the last version this PC had open
+function renderWhatsNewModal() {
+  const entries = uiState.whatsNew;
+  if (!entries || !entries.length) return "";
+  const latest = entries[0];
+  return `
+    <div class="modal-backdrop legal-backdrop" data-action="close-whatsnew-backdrop">
+      <div class="legal-reader whatsnew-card" role="dialog" aria-modal="true" aria-label="Novidades" data-testid="whatsnew-modal">
+        <header class="legal-reader-head">
+          <div class="legal-reader-title">
+            <span class="legal-reader-icon">${Icons.sparkles || Icons.shieldCheck}</span>
+            <div>
+              <h2>O que há de novo</h2>
+              <span class="legal-reader-meta">Huddle v${escapeHtml(latest.version)}</span>
+            </div>
+          </div>
+          <button class="icon-btn" data-action="close-whatsnew" aria-label="Fechar">${Icons.close}</button>
+        </header>
+        <div class="legal-reader-body whatsnew-body">${renderChangelogEntries(entries)}</div>
+        <footer class="legal-reader-foot">
+          <button type="button" class="btn btn-secondary" data-action="whatsnew-history">Ver histórico completo</button>
+          <button type="button" class="btn btn-primary" data-action="close-whatsnew">Entendi</button>
+        </footer>
+      </div>
+    </div>
+  `;
+}
+
+function checkWhatsNew() {
+  let current = "";
+  try {
+    current = String(window.DiscordNative?.app?.getVersion?.() || "");
+  } catch (_) {}
+  if (!current) return;
+  let seen = null;
+  try {
+    seen = localStorage.getItem("huddle.lastSeenVersion");
+    localStorage.setItem("huddle.lastSeenVersion", current);
+  } catch (_) {}
+  // First run on this PC: nothing to show, just remember the version
+  if (!seen) return;
+  const entries = changelogSince(seen);
+  if (entries.length) {
+    uiState.whatsNew = entries.slice(0, 4);
+    renderApp();
+  }
+}
+
+const PRIVACY_POLICY_VERSION_LABEL = "1.0";
+
 function renderLegalViewer() {
   if (!uiState.legalDoc) return "";
   const isPolicy = uiState.legalDoc === "policy";
@@ -7771,8 +7951,8 @@ function renderLegalViewer() {
           <button type="button" role="tab" aria-selected="${isPolicy}" class="${isPolicy ? "active" : ""}" data-action="open-legal" data-doc="policy">Política de Privacidade</button>
           <button type="button" role="tab" aria-selected="${!isPolicy}" class="${isPolicy ? "" : "active"}" data-action="open-legal" data-doc="terms">Termos de Uso</button>
         </div>
-        <div class="legal-reader-progress"><span data-legal-progress></span></div>
-        <div class="legal-reader-body" data-legal-body data-key="legal-${uiState.legalDoc}">${isPolicy ? PRIVACY_POLICY_HTML : TERMS_HTML}</div>
+        <div class="legal-reader-progress"><span></span></div>
+        <div class="legal-reader-body" data-legal-body data-key="legal-${uiState.legalDoc}" data-static="legal-${uiState.legalDoc}-${PRIVACY_POLICY_VERSION_LABEL}">${isPolicy ? PRIVACY_POLICY_HTML : TERMS_HTML}</div>
         <footer class="legal-reader-foot">
           <span>Dúvidas sobre seus dados: ${PRIVACY_CONTACT ? `<strong>${escapeHtml(PRIVACY_CONTACT)}</strong>` : "contato a definir"}</span>
           <button type="button" class="btn btn-primary" data-action="close-legal">Entendi</button>
@@ -7781,19 +7961,6 @@ function renderLegalViewer() {
     </div>
   `;
 }
-
-// Reading progress of the open document (bar under the tabs)
-document.addEventListener(
-  "scroll",
-  (e) => {
-    const body = e.target;
-    if (!(body instanceof HTMLElement) || !body.hasAttribute("data-legal-body")) return;
-    const max = body.scrollHeight - body.clientHeight;
-    const bar = body.parentElement?.querySelector("[data-legal-progress]");
-    if (bar) bar.style.width = `${max > 0 ? Math.min(100, (body.scrollTop / max) * 100) : 100}%`;
-  },
-  true
-);
 
 // Accounts created before the policy (or before a new version) agree once
 function renderPolicyGate(state) {
@@ -9023,6 +9190,7 @@ async function handleGlobalClick(e) {
       if (tabName === "account") resetAccountUi();
       renderApp();
       if (tabName === "account") loadAccountSecurity();
+      if (tabName === "feedback" && store.getCurrentUser()?.isAppAdmin) loadFeedbackInbox();
       if (tabName === "voice") {
         VoiceDevices.enumerateDevices().then((res) => {
           uiState.audioInputDevices = res.inputDevices || [];
@@ -9101,14 +9269,49 @@ async function handleGlobalClick(e) {
       {
         const legalBody = document.querySelector("[data-legal-body]");
         if (legalBody) legalBody.scrollTop = 0;
-        const bar = document.querySelector("[data-legal-progress]");
-        if (bar) bar.style.width = "0%";
       }
+      break;
+    case "enable-gpu-restart":
+      NativeBridge.setGpuAcceleration(true);
+      showToast("Reiniciando com a aceleração de hardware ligada…");
+      setTimeout(() => window.DiscordNative?.app?.relaunch?.(), 600);
       break;
     case "close-legal":
       uiState.legalDoc = null;
       renderApp();
       break;
+    case "close-whatsnew":
+      uiState.whatsNew = null;
+      renderApp();
+      break;
+    case "close-whatsnew-backdrop":
+      if (e.target === btn) {
+        uiState.whatsNew = null;
+        renderApp();
+      }
+      break;
+    case "whatsnew-history":
+      uiState.whatsNew = null;
+      uiState.settingsOverlay = { type: "user", tab: "whatsnew" };
+      renderApp();
+      break;
+    case "feedback-toggle-read": {
+      const id = btn.getAttribute("data-id");
+      const item = (uiState.feedbackInbox || []).find((i) => i.id === id);
+      if (item) {
+        item.read = !item.read;
+        renderApp();
+        store.updateFeedback(id, { read: item.read });
+      }
+      break;
+    }
+    case "feedback-delete": {
+      const id = btn.getAttribute("data-id");
+      uiState.feedbackInbox = (uiState.feedbackInbox || []).filter((i) => i.id !== id);
+      renderApp();
+      store.updateFeedback(id, { remove: true });
+      break;
+    }
     case "close-legal-backdrop":
       if (e.target === btn) {
         uiState.legalDoc = null;
@@ -10175,6 +10378,8 @@ NativeBridge.subscribeIpc("CHECK_FOR_UPDATES", () => {
 });
 // Checks immediately upon opening the app, then every 30 minutes
 checkForUpdates({ quiet: true, startup: true });
+// Right after an update: show what changed (once per version)
+setTimeout(checkWhatsNew, 2500);
 setInterval(() => {
   if (!uiState.updatingApp) checkForUpdates({ quiet: true, startup: true });
 }, 30 * 60 * 1000);

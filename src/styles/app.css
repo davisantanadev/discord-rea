@@ -7970,13 +7970,10 @@ body.call-fullscreen .dm-call-panel.stream-focus {
   background: var(--bg-floating, var(--bg-modal, #1e1f22));
   border: 1px solid var(--border-faint, rgba(255, 255, 255, 0.08));
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
-  animation: legal-in 180ms cubic-bezier(0.2, 0.9, 0.3, 1.1) both;
-}
-@keyframes legal-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px) scale(0.98);
-  }
+  /* Reading progress: the bar follows the body's scroll on the compositor,
+     with no script running on every scroll event */
+  timeline-scope: --legal-scroll;
+  contain: layout paint;
 }
 .legal-reader-head {
   display: flex;
@@ -8048,9 +8045,17 @@ body.call-fullscreen .dm-call-panel.stream-focus {
 .legal-reader-progress span {
   display: block;
   height: 100%;
-  width: 0;
+  width: 100%;
   background: var(--brand-purple);
-  transition: width 80ms linear;
+  transform: scaleX(0);
+  transform-origin: left center;
+  animation: legal-progress linear both;
+  animation-timeline: --legal-scroll;
+}
+@keyframes legal-progress {
+  to {
+    transform: scaleX(1);
+  }
 }
 .legal-reader-body {
   flex: 1;
@@ -8066,6 +8071,10 @@ body.call-fullscreen .dm-call-panel.stream-focus {
   line-height: 1.65;
   user-select: text;
   scrollbar-width: thin;
+  scroll-timeline: --legal-scroll block;
+  /* Wheel scrolling stays on the compositor thread, even with the GPU off */
+  scroll-behavior: auto;
+  contain: layout style;
 }
 /* The card header already shows the title and the version */
 .legal-reader-body .legal-doc-head {
@@ -8149,11 +8158,6 @@ body.call-fullscreen .dm-call-panel.stream-focus {
   font-size: 12.5px;
   color: var(--text-muted);
 }
-@media (prefers-reduced-motion: reduce) {
-  .legal-reader {
-    animation: none;
-  }
-}
 .privacy-panel {
   display: flex;
   flex-direction: column;
@@ -8214,4 +8218,133 @@ body.call-fullscreen .dm-call-panel.stream-focus {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
   white-space: nowrap;
+}
+
+/* ===== Novidades (changelog), feedback e aviso de GPU desligada ===== */
+.changelog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+.changelog-entry {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--bg-card, rgba(255, 255, 255, 0.025));
+  border: 1px solid var(--border-faint, rgba(255, 255, 255, 0.06));
+}
+.changelog-entry header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.changelog-version {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--brand-purple);
+  background: color-mix(in srgb, var(--brand-purple) 16%, transparent);
+}
+.changelog-date {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.changelog-entry h4 {
+  margin: 8px 0 4px;
+  font-size: 15px;
+  color: var(--header-primary);
+}
+.changelog-entry ul {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--text-normal);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.changelog-entry li::marker {
+  color: var(--brand-purple);
+}
+.whatsnew-card {
+  height: min(70vh, 640px);
+}
+.whatsnew-body {
+  gap: 12px;
+}
+.feedback-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.feedback-form textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 120px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--divider-subtle);
+  background: var(--bg-input, rgba(0, 0, 0, 0.25));
+  color: var(--text-normal);
+  font: inherit;
+  line-height: 1.5;
+}
+.feedback-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.feedback-count {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.feedback-badge {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--brand-purple) 20%, transparent);
+  color: var(--brand-purple);
+}
+.feedback-item {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-faint, rgba(255, 255, 255, 0.06));
+  background: var(--bg-card, rgba(255, 255, 255, 0.025));
+}
+.feedback-item.unread {
+  border-color: color-mix(in srgb, var(--brand-purple) 55%, transparent);
+}
+.feedback-item header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.feedback-item header strong {
+  color: var(--header-primary);
+}
+.feedback-item p {
+  margin: 8px 0;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.feedback-item-actions {
+  display: flex;
+  gap: 8px;
+}
+.screenshare-gpu-warning {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--status-yellow, #f0b232) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--status-yellow, #f0b232) 50%, transparent);
 }

@@ -62,6 +62,8 @@ function morphNode(from, to) {
     return;
   }
   syncAttributes(from, to);
+  // Long static text (the privacy policy): not diffed again on every render
+  if (from.hasAttribute("data-static") && from.getAttribute("data-static") === to.getAttribute("data-static") && from.firstChild) return;
   if (from.hasAttribute("data-keep-children") || from.hasAttribute("data-share-video-slot")) return;
   if (from.tagName === "TEXTAREA") {
     syncFormState(from, to);
