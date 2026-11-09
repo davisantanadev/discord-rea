@@ -3,6 +3,15 @@
 // o que mudou no código. Ao publicar uma versão nova, acrescente a entrada aqui.
 export const CHANGELOG = [
   {
+    version: "1.2.31",
+    date: "2026-11-09",
+    title: "Fotos na call do servidor",
+    items: [
+      "O ícone do servidor mostra até 3 fotinhas de quem está na call, empilhadas no canto superior direito.",
+      "Saiu o ícone verde de volume do canto do servidor."
+    ]
+  },
+  {
     version: "1.2.30",
     date: "2026-11-09",
     title: "Call, ícone do servidor e acabamentos",

@@ -792,17 +792,21 @@ function renderGuildsRail(state) {
     .sortedGuilds()
     .map((g) => {
       const isActive = state.navigation.view === "guild" && state.navigation.activeGuildId === g.id;
-      const hasVoice = state.voice.connectedGuildId === g.id;
       // Someone in a call of this server: their photo sits on the icon's top-right corner
       const inCall = [];
       for (const ch of g.channels || []) {
         if (ch.type !== "voice") continue;
         for (const part of ch.voiceParticipants || []) if (part?.userId && !inCall.includes(part.userId)) inCall.push(part.userId);
       }
-      const callUserId = inCall.find((id) => id !== state.auth.currentUserId) || inCall[0];
-      const callUser = callUserId ? state.users[callUserId] : null;
-      const callAvatar = callUser
-        ? `<span class="guild-call-avatar" title="${inCall.length} na call" data-testid="guild-call-avatar">${renderAvatar(callUser, "")}</span>`
+      // Up to 3 photos piled on the corner (other people first, then me)
+      const callUsers = [...inCall.filter((id) => id !== state.auth.currentUserId), ...inCall.filter((id) => id === state.auth.currentUserId)]
+        .map((id) => state.users[id])
+        .filter(Boolean)
+        .slice(0, 3);
+      const callAvatar = callUsers.length
+        ? `<span class="guild-call-stack" title="${inCall.length} na call" data-testid="guild-call-stack">${callUsers
+            .map((u) => `<span class="guild-call-avatar" data-testid="guild-call-avatar">${renderAvatar(u, "")}</span>`)
+            .join("")}</span>`
         : "";
       const muted = store.isGuildMuted(g.id);
       const classes = [
@@ -830,7 +834,6 @@ function renderGuildsRail(state) {
                 : escapeHtml(g.shortName)
             }</div>
             ${g.unreadCount > 0 && !isActive ? `<span class="guild-badge" data-testid="guild-unread-badge">${g.unreadCount > 99 ? "99+" : g.unreadCount}</span>` : ""}
-            ${hasVoice ? `<span class="guild-voice-badge" title="Conectado em Voz">${Icons.speaker}</span>` : ""}
             ${callAvatar}
             ${g.mentions > 0 ? `<span class="guild-badge">${g.mentions}</span>` : ""}
           </button>

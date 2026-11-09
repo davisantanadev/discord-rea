@@ -8363,19 +8363,28 @@ select optgroup {
   -webkit-user-drag: none;
   user-select: none;
 }
-/* Someone in a call of this server */
-.guild-call-avatar {
+/* Someone in a call of this server: up to 3 photos piled on the top-right
+   corner, each one covering a bit of the next */
+.guild-call-stack {
   position: absolute;
   top: -5px;
   right: -5px;
+  display: flex;
+  flex-direction: row-reverse;
+  z-index: 2;
+  pointer-events: none;
+}
+.guild-call-avatar {
   width: 22px;
   height: 22px;
+  margin-left: -11px;
   border-radius: 50%;
   border: 2px solid var(--bg-guilds);
   background: var(--bg-guilds);
   overflow: hidden;
-  z-index: 2;
-  pointer-events: none;
+}
+.guild-call-avatar:first-child {
+  margin-left: 0;
 }
 .guild-call-avatar .avatar-wrap {
   width: 100%;
@@ -8383,16 +8392,7 @@ select optgroup {
   min-width: 0;
   font-size: 9px;
 }
-/* The top-right corner is for that photo: my own "connected" mark and the
-   unread counter move to the bottom corners */
-.guilds-rail .guild-voice-badge {
-  top: auto;
-  bottom: -4px;
-  right: auto;
-  left: -4px;
-  width: 18px;
-  height: 18px;
-}
+/* The top-right corner is for those photos: the unread counter sits at the bottom */
 .guilds-rail .guild-badge {
   top: auto;
   bottom: -4px;
