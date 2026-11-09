@@ -18,6 +18,22 @@ function fingerprint(publicKeyB64) {
   return crypto.createHash("sha256").update(String(publicKeyB64 || "")).digest("hex").slice(0, 32);
 }
 
+// The account's public key (as the server knows it) from its private key (DER)
+function publicKeyOf(privateKeyDer) {
+  const priv = crypto.createPrivateKey({ key: privateKeyDer, format: "der", type: "pkcs8" });
+  return crypto.createPublicKey(priv).export({ type: "spki", format: "der" }).toString("base64");
+}
+
+// Published by whoever creates a key, so a member can tell a copy someone
+// handed them is the real key (without revealing anything about it)
+function keyCheck(channelKey, channelId, epoch) {
+  return crypto.createHmac("sha256", channelKey).update(`huddle/key-check/v1|${channelId}|${epoch}`).digest("hex");
+}
+
+function isValidKeyCheck(v) {
+  return typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+}
+
 function newChannelKey() {
   return crypto.randomBytes(32);
 }
@@ -115,6 +131,9 @@ function isValidEncryptedMessage(v) {
 
 module.exports = {
   fingerprint,
+  publicKeyOf,
+  keyCheck,
+  isValidKeyCheck,
   newChannelKey,
   wrapChannelKey,
   unwrapChannelKey,

@@ -2818,8 +2818,12 @@ function renderChatStage(state) {
           }
           <span class="stage-title" data-testid="active-channel-title">${escapeHtml(channel.name)}</span>
           ${
-            isDm && (state.dms.find((d) => d.id === channel.id)?.e2eEpoch || 0) > 0
-              ? `<span class="dm-e2e-badge" title="Mensagens e arquivos protegidos de ponta a ponta: só vocês dois conseguem ler" data-testid="dm-e2e-badge">${Icons.lock}</span>`
+            (store.e2eConvo(channel.id)?.e2eEpoch || 0) > 0
+              ? `<span class="dm-e2e-badge" title="${
+                  isDm
+                    ? "Mensagens e arquivos protegidos de ponta a ponta: só vocês dois conseguem ler"
+                    : "Mensagens e arquivos protegidos de ponta a ponta: só os membros do servidor conseguem ler"
+                }" data-testid="dm-e2e-badge">${Icons.lock}</span>`
               : ""
           }
           ${
@@ -2901,7 +2905,7 @@ function renderChatStage(state) {
           </button>
 
           <div class="composer-area">
-            ${isDm ? renderE2eUnlockNotice(state) : ""}
+            ${renderE2eUnlockNotice(state)}
             ${stagedHtml}
             ${bannerHtml}
             <form id="message-composer-form" class="composer-box ${bannerHtml ? "has-banner" : ""}">

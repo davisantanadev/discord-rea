@@ -2227,7 +2227,9 @@ async function runVerification() {
     const maria = await window.DiscordNative.auth.call("login", { emailOrUsername: "maria_real", password: "password123" });
     await backend.rpc("typing", { channelId: "c_general" }, maria.sessionToken);
     const typingShown = await waitFor(() => (document.querySelector('[data-testid="typing-indicator"]')?.textContent || "").includes("digitando"));
-    await backend.rpc("sendMessage", { channelId: "c_general", content: "oi" }, maria.sessionToken);
+    // From Maria's app: sealed when the channel is protected (it is, since Davis's message above)
+    const mariaSealed = await window.DiscordNative.e2e.call("encrypt", [maria.user.id, "c_general", { v: 1, t: "oi" }], maria.sessionToken);
+    await backend.rpc("sendMessage", { channelId: "c_general", content: mariaSealed?.ok ? mariaSealed.content : "oi" }, maria.sessionToken);
     const typingCleared = await waitFor(() => !(document.querySelector('[data-testid="typing-indicator"]')?.textContent || "").includes("digitando"));
     // An outsider cannot fake typing in a channel they cannot see
     const outsiderTyping = await backend.rpc("typing", { channelId: "c_general" }, login.sessionToken);
@@ -2320,15 +2322,20 @@ async function runVerification() {
     const maria = await window.DiscordNative.auth.call("login", { emailOrUsername: "maria_real", password: "password123" });
     const mariaId = maria.user.id;
     const as = (action, params) => backend.rpc(action, params, maria.sessionToken);
+    // Maria's app seals what she sends to the protected channel
+    const say = async (text) => {
+      const s = await window.DiscordNative.e2e.call("encrypt", [mariaId, "c_general", { v: 1, t: text }], maria.sessionToken);
+      return as("sendMessage", { channelId: "c_general", content: s?.ok ? s.content : text });
+    };
 
     // @everyone without "Enviar mensagens": Maria cannot post; restored, she can
     const original = guild().everyonePermissions;
     await store.updateEveryonePermissions("g_rea", original.filter((f) => f !== "SEND_MESSAGES"));
     const mariaRoles = (guild().members.find((m) => m.userId === mariaId)?.roles || []).slice();
     for (const r of mariaRoles) await store.removeMemberRole("g_rea", mariaId, r);
-    const blockedSend = await as("sendMessage", { channelId: "c_general", content: "não devia passar" });
+    const blockedSend = await say("não devia passar");
     await store.updateEveryonePermissions("g_rea", original);
-    const allowedSend = await as("sendMessage", { channelId: "c_general", content: "agora pode" });
+    const allowedSend = await say("agora pode");
 
     // Deleting someone else's message needs "Gerenciar mensagens"
     const davisMsg = await store.sendMessage("c_general", "mensagem do Davis");
@@ -2365,7 +2372,7 @@ async function runVerification() {
 
     // Unread: a message in a channel I am not viewing shows a red badge
     store.selectHome("friends");
-    await as("sendMessage", { channelId: "c_general", content: "você não está vendo isso" });
+    await say("você não está vendo isso");
     const badgeShown = await waitFor(() => guild().unreadCount > 0 && document.querySelector('[data-testid="guild-unread-badge"]'));
     store.selectGuild("g_rea", "c_general");
     const badgeCleared = guild().unreadCount === 0;

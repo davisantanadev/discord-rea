@@ -375,8 +375,13 @@ class Store {
       }
       // A conversation became protected, or this account received its key
       if (event === "CHANNEL_E2E_UPDATED" && payload?.channelId) {
-        this.onChannelE2eUpdated(payload.channelId, payload.epoch);
+        this.onChannelE2eUpdated(payload.channelId, payload.epoch, Boolean(payload.needsShare));
         return;
+      }
+      // Someone joined a server: this PC hands them the keys of its protected
+      // channels (a short random wait so not every member does it at once)
+      if (event === "GUILD_MEMBER_JOINED" && payload?.guildId && payload.userId !== this.state.auth.currentUserId) {
+        setTimeout(() => this.reshareGuild(payload.guildId), 500 + Math.random() * 2500);
       }
 
       if (event === "SCREEN_SHARE_FRAME") return; // older clients; video now goes over WebRTC
@@ -534,6 +539,16 @@ class Store {
           m.content = String(r.envelope.t || "");
           m.e2eLocked = false;
           delete m.e2eCipher;
+          // A poll's question and options travel inside the message
+          const p = r.envelope.p;
+          if (m.poll?.e2e && p && typeof p === "object") {
+            const texts = Array.isArray(p.o) ? p.o : [];
+            m.poll = {
+              ...m.poll,
+              question: String(p.q || "").slice(0, 300),
+              options: (m.poll.options || []).map((o, i) => ({ ...o, text: String(texts[i] ?? "").slice(0, 80) }))
+            };
+          }
           const a = r.envelope.a;
           if (a && typeof a === "object") {
             m.attachment = {
@@ -553,6 +568,7 @@ class Store {
           m.content = E2E_LOCKED_TEXT;
           m.e2eLocked = true;
           if (m.attachment?.e2e) m.attachment = null;
+          if (m.poll?.e2e) m.poll = { ...m.poll, question: "🔒 Enquete protegida", options: (m.poll.options || []).map((o) => ({ ...o, text: "🔒" })) };
         }
       }
       for (const reply of m.replies || []) {
@@ -591,11 +607,32 @@ class Store {
     return this.state.dms.find((d) => d.id === channelId) || null;
   }
 
+  // A DM or a server channel (both carry e2eEpoch: 0 = not protected yet)
+  e2eConvo(channelId) {
+    const dm = this.dmById(channelId);
+    if (dm) return dm;
+    for (const g of this.state.guilds || []) {
+      const ch = (g.channels || []).find((c) => c.id === channelId);
+      if (ch) return ch;
+    }
+    return null;
+  }
+
+  // Every protected conversation this account is in: [{ id, guildId?, userId? }]
+  protectedConvos() {
+    const out = [];
+    for (const dm of this.state.dms || []) if (dm.e2eEpoch > 0) out.push({ id: dm.id, userId: dm.userId });
+    for (const g of this.state.guilds || []) {
+      for (const ch of g.channels || []) if (ch.e2eEpoch > 0) out.push({ id: ch.id, guildId: g.id, memberIds: g.memberIds || [] });
+    }
+    return out;
+  }
+
   // { ok, content } sealed for this conversation; { ok:false, blocking:true }
   // when it is protected but this PC can't seal for it (never sent in clear);
   // { ok:false } when it isn't protected and can't be yet (sent as before)
   async sealForChannel(channelId, envelope) {
-    const dm = this.dmById(channelId);
+    const dm = this.e2eConvo(channelId);
     if (!dm) return { ok: false };
     const res = await NativeBridge.e2e("encrypt", this.state.auth.currentUserId, channelId, envelope).catch(() => null);
     if (res?.ok) {
@@ -620,7 +657,7 @@ class Store {
 
   // Whether files sent here should be encrypted (creates the conversation's key if needed)
   async prepareE2eChannel(channelId) {
-    if (!this.dmById(channelId)) return { ok: false };
+    if (!this.e2eConvo(channelId)) return { ok: false };
     const res = await NativeBridge.e2e("prepare", this.state.auth.currentUserId, channelId).catch(() => null);
     return res || { ok: false };
   }
@@ -646,23 +683,31 @@ class Store {
     return res;
   }
 
+  async reshareChannel(channelId) {
+    if (!this.state.e2eAccountReady) return;
+    await NativeBridge.e2e("reshare", this.state.auth.currentUserId, channelId).catch(() => null);
+  }
+
   async reshareWith(userId) {
-    for (const dm of this.state.dms) {
-      if (dm.userId === userId && dm.e2eEpoch > 0) await NativeBridge.e2e("reshare", this.state.auth.currentUserId, dm.id).catch(() => null);
+    for (const c of this.protectedConvos()) {
+      if (c.userId === userId || (c.memberIds || []).includes(userId)) await this.reshareChannel(c.id);
     }
+  }
+
+  async reshareGuild(guildId) {
+    for (const c of this.protectedConvos()) if (c.guildId === guildId) await this.reshareChannel(c.id);
   }
 
   // After loading: hand missing copies of protected conversations to whoever needs them
   async reshareAll() {
-    if (!this.state.e2eAccountReady) return;
-    for (const dm of this.state.dms) {
-      if (dm.e2eEpoch > 0) await NativeBridge.e2e("reshare", this.state.auth.currentUserId, dm.id).catch(() => null);
-    }
+    for (const c of this.protectedConvos()) await this.reshareChannel(c.id);
   }
 
-  onChannelE2eUpdated(channelId, epoch) {
-    const dm = this.dmById(channelId);
-    if (dm && epoch) dm.e2eEpoch = epoch;
+  onChannelE2eUpdated(channelId, epoch, needsShare = false) {
+    const convo = this.e2eConvo(channelId);
+    if (convo && epoch) convo.e2eEpoch = epoch;
+    // Someone turned down a broken copy: hand them a good one
+    if (needsShare) setTimeout(() => this.reshareChannel(channelId), Math.random() * 2000);
     this.retryLockedMessages(channelId).then(() => this.notify({ skipPersist: true }));
   }
 
@@ -2204,15 +2249,31 @@ class Store {
     // Protected conversation: text and the file's name, type and key travel sealed
     let wireContent = finalContent;
     let wireAttachment = options.attachment || null;
+    let wirePoll = options.poll || null;
     const att = options.attachment || null;
-    const sealed = await this.sealForChannel(channelId, {
+    const pollData = options.poll
+      ? {
+          q: String(options.poll.question || "").trim().slice(0, 300),
+          o: (Array.isArray(options.poll.options) ? options.poll.options : []).map((o) => String(o || "").trim().slice(0, 80)).filter(Boolean).slice(0, 10)
+        }
+      : undefined;
+    if (pollData && (!pollData.q || pollData.o.length < 2)) {
+      this.state.messages[channelId] = (this.state.messages[channelId] || []).filter((m) => m.id !== tempId);
+      this.notify({ skipPersist: true });
+      return { error: !pollData.q ? "Escreva a pergunta da enquete." : "A enquete precisa de pelo menos 2 opções." };
+    }
+    const envelope = {
       v: 1,
       t: finalContent,
-      a: att && att.e2e ? { name: att.name, size: att.size, isImage: Boolean(att.isImage), isGif: Boolean(att.isGif), mimeType: att.mimeType || "", spoiler: Boolean(att.spoiler), key: att.e2eKey } : undefined
-    });
+      a: att && att.e2e ? { name: att.name, size: att.size, isImage: Boolean(att.isImage), isGif: Boolean(att.isGif), mimeType: att.mimeType || "", spoiler: Boolean(att.spoiler), key: att.e2eKey } : undefined,
+      p: pollData
+    };
+    const sealed = await this.sealForChannel(channelId, envelope);
     if (sealed.ok) {
       wireContent = sealed.content;
       wireAttachment = att ? (att.e2e ? { name: "arquivo protegido", size: "", isImage: false, mimeType: "application/octet-stream", url: att.url, e2e: true } : att) : null;
+      // The server only learns how many options there are
+      if (pollData) wirePoll = { e2e: true, count: pollData.o.length };
       if (att && !att.e2e) {
         // A file uploaded before the conversation became protected: send it again sealed
         this.state.messages[channelId] = (this.state.messages[channelId] || []).filter((m) => m.id !== tempId);
@@ -2225,14 +2286,23 @@ class Store {
       return { error: sealed.error || "Não foi possível proteger a mensagem." };
     }
 
-    const res = await NativeBridge.rpc("sendMessage", {
-      channelId,
-      authorId: meId,
-      content: wireContent,
-      replyToId: options.replyToId || null,
-      attachment: wireAttachment,
-      poll: options.poll || null
-    });
+    const send = (content) =>
+      NativeBridge.rpc("sendMessage", {
+        channelId,
+        authorId: meId,
+        content,
+        replyToId: options.replyToId || null,
+        attachment: wireAttachment,
+        poll: wirePoll,
+        // Sealed text: the server can't see links, so the app tells it (link permission)
+        hasLinks: sealed.ok ? /https?:\/\//i.test(finalContent) : undefined
+      });
+    let res = await send(wireContent);
+    // The conversation's key changed meanwhile (someone left): seal again once
+    if (!res.ok && res.code === "E2E_STALE" && sealed.ok) {
+      const again = await this.sealForChannel(channelId, envelope);
+      if (again.ok) res = await send(again.content);
+    }
 
     const list = this.state.messages[channelId] || [];
     if (!res.ok) {
@@ -2264,7 +2334,8 @@ class Store {
     const res = await NativeBridge.rpc("votePoll", { messageId, optionId });
     if (res.ok) {
       const msg = (this.state.messages[channelId] || []).find((m) => m.id === messageId);
-      if (msg) msg.poll = res.poll;
+      // Protected poll: the server only knows the votes; keep the opened texts
+      if (msg) msg.poll = res.poll?.e2e && msg.poll ? { ...msg.poll, votes: res.poll.votes } : res.poll;
       this.notify({ skipPersist: true });
     }
     return res;
@@ -2282,10 +2353,12 @@ class Store {
     }
     let wire = clean;
     const a = msg?.attachment?.e2eFile ? msg.attachment : null;
+    const p = msg?.poll?.e2e ? { q: msg.poll.question, o: (msg.poll.options || []).map((o) => o.text) } : undefined;
     const sealed = await this.sealForChannel(channelId, {
       v: 1,
       t: clean,
-      a: a ? { name: a.name, size: a.size, isImage: a.isImage, isGif: a.isGif, mimeType: a.mimeType, spoiler: a.spoiler, key: a.e2eKey } : undefined
+      a: a ? { name: a.name, size: a.size, isImage: a.isImage, isGif: a.isGif, mimeType: a.mimeType, spoiler: a.spoiler, key: a.e2eKey } : undefined,
+      p
     });
     if (sealed.ok) wire = sealed.content;
     else if (sealed.blocking) {

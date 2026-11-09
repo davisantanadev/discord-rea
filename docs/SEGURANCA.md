@@ -101,6 +101,28 @@ Atualizado na versão 1.2.27.
   continuam visíveis; mensagens enviadas antes de a DM ficar protegida
   continuam só com a criptografia do servidor.
 
+## Ponta a ponta — fase 3: canais de servidor (1.2.34)
+
+- Cada canal (texto e chat da call) tem sua chave, como as DMs. Fica protegido na
+  primeira mensagem de quem já tem chaves; quem ainda não tem (conta antiga com
+  login salvo) recebe a cópia assim que confirmar a senha.
+- Quem entra no servidor recebe as chaves (e o histórico) do app de qualquer
+  membro online, sozinho (`GUILD_MEMBER_JOINED` → `reshareGuild`).
+- Quem sai, é expulso ou banido perde as cópias, e o canal fica com
+  `rotate_pending`: a próxima mensagem cria uma época nova sem essa pessoa, e o
+  servidor recusa mensagens na época antiga (`E2E_STALE`, o app sela de novo).
+  Época nova só depois de alguém sair.
+- Prova da chave (`channel_key_checks`): quem cria a chave publica um HMAC dela.
+  Uma cópia entregue depois que não confere (ou não abre) é recusada pelo app de
+  quem recebe (`rejectChannelKey`), e quem a entregou não pode entregar outra;
+  outro membro repassa a certa.
+- Enquetes: pergunta e opções vão dentro da mensagem cifrada; o servidor só
+  conta votos por opção. Links: o app avisa que há link (`hasLinks`) para a
+  permissão "Inserir links" continuar valendo.
+- Apagar canal, servidor ou conta apaga as chaves junto.
+- Limites: os mesmos das DMs; mensagens de antes de o canal ficar protegido
+  continuam só com a criptografia do servidor.
+
 ## Privacidade (LGPD) — pasta `.lgpd/`
 - Política de Privacidade e Termos de Uso v1.0 no app (gerados de `.lgpd/policies/` por
   `scripts/build-legal.js`) e no site.

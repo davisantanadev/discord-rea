@@ -3,6 +3,17 @@
 // o que mudou no código. Ao publicar uma versão nova, acrescente a entrada aqui.
 export const CHANGELOG = [
   {
+    version: "1.2.34",
+    date: "2026-11-09",
+    title: "Servidores protegidos de ponta a ponta",
+    items: [
+      "Mensagens, fotos, arquivos e enquetes dos canais de servidor agora também são cifrados no seu PC: só quem é membro consegue ler. O cadeado verde aparece no topo do canal.",
+      "Quem entra no servidor recebe as chaves sozinho e vê o histórico normalmente.",
+      "Quem sai ou é removido não consegue ler o que for dito depois.",
+      "Tudo automático: não precisa verificar nada nem guardar chaves. Se aparecer o aviso para confirmar a senha, é uma vez só."
+    ]
+  },
+  {
     version: "1.2.33",
     date: "2026-11-09",
     title: "Mensagens diretas protegidas de ponta a ponta",

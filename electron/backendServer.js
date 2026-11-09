@@ -667,6 +667,26 @@ class DiscordBackendServer {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (channel_id, epoch, user_id)
     )`);
+    // Someone left a server: the next message there starts a new key, so what is
+    // said afterwards can't be opened with the key they had
+    addCol("channel_e2e", "rotate_pending", "INTEGER NOT NULL DEFAULT 0");
+    // Proof of each key, from whoever created it: a copy handed over later that
+    // doesn't match is turned down by the member's app
+    this.db.exec(`CREATE TABLE IF NOT EXISTS channel_key_checks (
+      channel_id TEXT NOT NULL,
+      epoch INTEGER NOT NULL,
+      key_check TEXT NOT NULL,
+      PRIMARY KEY (channel_id, epoch)
+    )`);
+    // A member whose copy of a key didn't open: whoever handed it over can't
+    // hand them another one (someone else in the conversation does)
+    this.db.exec(`CREATE TABLE IF NOT EXISTS channel_key_rejects (
+      channel_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      sharer_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (channel_id, target_id, sharer_id)
+    )`);
     // Record of privacy requests (export, account deletion, agreement). The
     // person is identified by a hash so the record survives the deletion
     // without keeping who it was (proof of compliance, LGPD Art. 37)
@@ -1174,12 +1194,16 @@ class DiscordBackendServer {
         } else {
           const channelIds = db.prepare(`SELECT id FROM channels WHERE guild_id = ?`).all(g.id).map((r) => r.id);
           for (const chId of channelIds) db.prepare(`DELETE FROM messages WHERE channel_id = ?`).run(chId);
+          this.e2eForgetChannels(channelIds);
           db.prepare(`DELETE FROM guilds WHERE id = ?`).run(g.id);
         }
       }
       // Direct conversations with this person go for both sides (the other person's
       // half too: the conversation no longer exists)
       for (const dmId of dmIds) db.prepare(`DELETE FROM messages WHERE channel_id = ?`).run(dmId);
+      this.e2eForgetChannels(dmIds);
+      // Servers they were in start a new key on the next message
+      for (const gm of db.prepare(`SELECT guild_id FROM guild_members WHERE user_id = ?`).all(userId)) this.e2eMemberRemoved(gm.guild_id, userId);
       // Their thread replies inside other people's messages
       for (const m of db.prepare(`SELECT id, replies_json FROM messages WHERE replies_json LIKE 'enc1:%' OR replies_json LIKE '%"authorId"%'`).all()) {
         const replies = JSON.parse(open(m.replies_json) || "[]");
@@ -1733,6 +1757,7 @@ class DiscordBackendServer {
           topic: c.topic || "",
           unread: false,
           mentions: 0,
+          e2eEpoch: this.channelE2eEpoch(c.id),
           connectedUsers,
           voiceParticipants
         };
@@ -1881,6 +1906,8 @@ class DiscordBackendServer {
   // missing a copy of some epoch's key (new member, or new keys after a reset)
   channelKeyInfo(channelId, actorId) {
     const epoch = this.channelE2eEpoch(channelId);
+    const rotatePending = Boolean(this.db.prepare(`SELECT rotate_pending FROM channel_e2e WHERE channel_id = ?`).get(channelId)?.rotate_pending);
+    const kind = this.isDmChannel(channelId) ? "dm" : "guild";
     const members = this.channelAudience(channelId).map((userId) => {
       const row = this.db.prepare(`SELECT public_key FROM users WHERE id = ?`).get(userId);
       const publicKey = row?.public_key || null;
@@ -1896,19 +1923,51 @@ class DiscordBackendServer {
         if (!entry || entry.for_key !== m.forKey) missing.push({ userId: m.userId, publicKey: m.publicKey, epoch: ep });
       }
     }
-    return { epoch, members, mine, missing };
+    const checks = {};
+    for (const r of this.db.prepare(`SELECT epoch, key_check FROM channel_key_checks WHERE channel_id = ?`).all(channelId)) checks[r.epoch] = r.key_check;
+    return { epoch, kind, rotatePending, members, mine, missing, checks };
   }
 
-  // Protected conversations take only encrypted text (and encrypted files)
+  // Protected conversations take only encrypted text (and encrypted files; a
+  // poll's question and options travel inside the encrypted message)
   e2eContentError(channelId, content, { attachment = null, poll = null } = {}) {
-    if (!this.channelE2eEpoch(channelId)) return null;
-    if (poll) return { ok: false, error: "Enquetes ainda não podem ser enviadas numa conversa protegida de ponta a ponta." };
+    const epoch = this.channelE2eEpoch(channelId);
+    if (!epoch) {
+      if (poll?.e2e) return { ok: false, error: "Enquete inválida." };
+      return null;
+    }
+    if (poll && !poll.e2e) return { ok: false, code: "UPDATE_REQUIRED", error: "Atualize o app para criar enquetes nesta conversa." };
     if (!e2eCrypto.isValidEncryptedMessage(String(content || ""))) {
       return { ok: false, code: "UPDATE_REQUIRED", error: "Esta conversa é protegida de ponta a ponta. Atualize o app para continuar." };
     }
-    if ((e2eCrypto.messageEpoch(content) || 0) > this.channelE2eEpoch(channelId)) return { ok: false, error: "Chave da conversa desatualizada." };
+    const msgEpoch = e2eCrypto.messageEpoch(content) || 0;
+    if (msgEpoch > epoch) return { ok: false, code: "E2E_STALE", error: "Chave da conversa desatualizada." };
+    // Someone left: new messages wait for the new key
+    const pending = this.db.prepare(`SELECT rotate_pending FROM channel_e2e WHERE channel_id = ?`).get(channelId)?.rotate_pending;
+    if (pending || msgEpoch < epoch) return { ok: false, code: "E2E_STALE", error: "A chave desta conversa acabou de mudar. Tente de novo." };
     if (attachment && !attachment.e2e) return { ok: false, code: "UPDATE_REQUIRED", error: "Atualize o app para enviar arquivos nesta conversa." };
     return null;
+  }
+
+  // Someone is no longer in a server: their copies of its keys go away, and the
+  // next message in each protected channel starts a new key without them
+  e2eMemberRemoved(guildId, userId) {
+    const channelIds = this.db.prepare(`SELECT id FROM channels WHERE guild_id = ?`).all(guildId).map((r) => r.id);
+    for (const chId of channelIds) {
+      this.db.prepare(`DELETE FROM channel_keys WHERE channel_id = ? AND user_id = ?`).run(chId, userId);
+      this.db.prepare(`DELETE FROM channel_key_rejects WHERE channel_id = ? AND (target_id = ? OR sharer_id = ?)`).run(chId, userId, userId);
+      this.db.prepare(`UPDATE channel_e2e SET rotate_pending = 1, updated_at = ? WHERE channel_id = ?`).run(Date.now(), chId);
+    }
+  }
+
+  // A channel or server went away: its keys too
+  e2eForgetChannels(channelIds) {
+    for (const chId of channelIds) {
+      this.db.prepare(`DELETE FROM channel_keys WHERE channel_id = ?`).run(chId);
+      this.db.prepare(`DELETE FROM channel_e2e WHERE channel_id = ?`).run(chId);
+      this.db.prepare(`DELETE FROM channel_key_rejects WHERE channel_id = ?`).run(chId);
+      this.db.prepare(`DELETE FROM channel_key_checks WHERE channel_id = ?`).run(chId);
+    }
   }
 
   // STUN for direct connections, plus our TURN relay (short-lived credentials,
@@ -2363,34 +2422,53 @@ class DiscordBackendServer {
         const actorId = this.resolveUserId(params.actorId || params.userId);
         const channelId = String(params.channelId || "");
         if (!actorId || !this.channelAudience(channelId).includes(actorId)) return { ok: false, status: 403, error: "Você não tem acesso a esta conversa." };
-        if (!this.isDmChannel(channelId)) return { ok: false, error: "Por enquanto só conversas diretas são protegidas de ponta a ponta." };
         const info = this.channelKeyInfo(channelId, actorId);
         const epoch = Number(params.epoch);
         if (epoch !== info.epoch + 1) return { ok: false, code: "EPOCH_CONFLICT", error: "A chave desta conversa acabou de mudar.", epoch: info.epoch };
-        if (info.members.some((m) => !m.publicKey)) return { ok: false, code: "MEMBER_WITHOUT_KEYS", error: "Alguém da conversa ainda não tem chaves." };
+        // A DM waits until both people have keys; a server channel is protected
+        // right away, and members without keys get theirs once they have them
+        if (info.kind === "dm" && info.members.some((m) => !m.publicKey)) {
+          return { ok: false, code: "MEMBER_WITHOUT_KEYS", error: "Alguém da conversa ainda não tem chaves." };
+        }
+        if (!info.members.find((m) => m.userId === actorId)?.publicKey) return { ok: false, code: "NO_ACCOUNT_KEY", error: "Sua conta ainda não tem chaves." };
+        // Only the previous epoch's creator could start the next one in a race;
+        // epoch 2+ only after someone left (no rotation on a whim)
+        if (info.epoch > 0 && !info.rotatePending) return { ok: false, code: "EPOCH_CONFLICT", error: "A chave desta conversa acabou de mudar.", epoch: info.epoch };
+        const withKeys = info.members.filter((m) => m.publicKey);
         const keys = Array.isArray(params.keys) ? params.keys : [];
         const byUser = new Map(keys.map((k) => [String(k.userId), k]));
-        for (const m of info.members) {
+        for (const m of withKeys) {
           const k = byUser.get(m.userId);
           if (!k || k.forKey !== m.forKey || !e2eCrypto.isValidWrapped(k.wrapped)) {
             return { ok: false, error: "Chaves da conversa incompletas." };
           }
         }
-        if (byUser.size !== info.members.length) return { ok: false, error: "Chaves da conversa incompletas." };
+        if (byUser.size !== withKeys.length) return { ok: false, error: "Chaves da conversa incompletas." };
+        const members = withKeys;
+        // Apps from before 1.2.34 don't send it (their DMs just aren't checked)
+        const keyCheck = params.keyCheck === undefined || params.keyCheck === null ? null : String(params.keyCheck);
+        if (keyCheck !== null && !e2eCrypto.isValidKeyCheck(keyCheck)) return { ok: false, error: "Chaves da conversa incompletas." };
+        if (info.kind === "guild" && keyCheck === null) return { ok: false, code: "UPDATE_REQUIRED", error: "Atualize o app para continuar." };
         const now = Date.now();
         this.db.exec("BEGIN");
         try {
           const current = this.channelE2eEpoch(channelId);
           if (current !== info.epoch) throw Object.assign(new Error("conflict"), { conflict: true });
-          for (const m of info.members) {
+          for (const m of members) {
             const k = byUser.get(m.userId);
             this.db
               .prepare(`INSERT INTO channel_keys (channel_id, epoch, user_id, wrapped, for_key, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
               .run(channelId, epoch, m.userId, k.wrapped, k.forKey, actorId, now);
           }
           this.db
-            .prepare(`INSERT INTO channel_e2e (channel_id, epoch, updated_at) VALUES (?, ?, ?) ON CONFLICT(channel_id) DO UPDATE SET epoch = excluded.epoch, updated_at = excluded.updated_at`)
+            .prepare(
+              `INSERT INTO channel_e2e (channel_id, epoch, updated_at, rotate_pending) VALUES (?, ?, ?, 0)
+               ON CONFLICT(channel_id) DO UPDATE SET epoch = excluded.epoch, updated_at = excluded.updated_at, rotate_pending = 0`
+            )
             .run(channelId, epoch, now);
+          if (keyCheck) {
+            this.db.prepare(`INSERT OR REPLACE INTO channel_key_checks (channel_id, epoch, key_check) VALUES (?, ?, ?)`).run(channelId, epoch, keyCheck);
+          }
           this.db.exec("COMMIT");
         } catch (err) {
           this.db.exec("ROLLBACK");
@@ -2418,6 +2496,9 @@ class DiscordBackendServer {
         }
         const existing = this.db.prepare(`SELECT for_key FROM channel_keys WHERE channel_id = ? AND epoch = ? AND user_id = ?`).get(channelId, epoch, targetId);
         if (existing && existing.for_key === params.forKey) return { ok: true, already: true };
+        if (this.db.prepare(`SELECT 1 FROM channel_key_rejects WHERE channel_id = ? AND target_id = ? AND sharer_id = ?`).get(channelId, targetId, actorId)) {
+          return { ok: false, code: "SHARE_REFUSED", error: "Essa pessoa recusou uma cópia sua da chave." };
+        }
         this.db
           .prepare(
             `INSERT INTO channel_keys (channel_id, epoch, user_id, wrapped, for_key, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -2425,6 +2506,33 @@ class DiscordBackendServer {
           )
           .run(channelId, epoch, targetId, params.wrapped, params.forKey, actorId, Date.now());
         this.sendEventToUsers([targetId], "CHANNEL_E2E_UPDATED", { channelId, epoch: this.channelE2eEpoch(channelId) });
+        return { ok: true };
+      }
+
+      // My copy of a key doesn't open (handed over broken, or on purpose): it is
+      // dropped, whoever made it can't hand me another, and the others' apps
+      // hand me a good one
+      case "rejectChannelKey": {
+        const actorId = this.resolveUserId(params.actorId || params.userId);
+        const channelId = String(params.channelId || "");
+        const audience = this.channelAudience(channelId);
+        if (!actorId || !audience.includes(actorId)) return { ok: false, status: 403, error: "Você não tem acesso a esta conversa." };
+        const epoch = Number(params.epoch);
+        const me = this.db.prepare(`SELECT public_key FROM users WHERE id = ?`).get(actorId);
+        const entry = this.db.prepare(`SELECT for_key, created_by FROM channel_keys WHERE channel_id = ? AND epoch = ? AND user_id = ?`).get(channelId, epoch, actorId);
+        // Only a copy made for my current key (a copy for an old key is simply outdated)
+        if (!entry || !me?.public_key || entry.for_key !== e2eCrypto.fingerprint(me.public_key)) return { ok: true, already: true };
+        this.db.prepare(`DELETE FROM channel_keys WHERE channel_id = ? AND epoch = ? AND user_id = ?`).run(channelId, epoch, actorId);
+        if (entry.created_by !== actorId) {
+          this.db
+            .prepare(`INSERT OR IGNORE INTO channel_key_rejects (channel_id, target_id, sharer_id, created_at) VALUES (?, ?, ?, ?)`)
+            .run(channelId, actorId, entry.created_by, Date.now());
+        }
+        this.sendEventToUsers(
+          audience.filter((id) => id !== actorId),
+          "CHANNEL_E2E_UPDATED",
+          { channelId, epoch: this.channelE2eEpoch(channelId), needsShare: true }
+        );
         return { ok: true };
       }
 
@@ -3312,7 +3420,13 @@ class DiscordBackendServer {
         if (!actorId || !channelId) return { ok: false, error: "Canal ou autor ausente." };
         const text = String(content || "").trim();
         let poll = null;
-        if (params.poll) {
+        if (params.poll && params.poll.e2e) {
+          // Protected conversation: question and options are inside the encrypted
+          // message; the server only counts votes per option
+          const count = Math.floor(Number(params.poll.count));
+          if (!(count >= 2 && count <= 10)) return { ok: false, error: "A enquete precisa de 2 a 10 opções." };
+          poll = { e2e: true, question: "", options: Array.from({ length: count }, (_, i) => ({ id: `o${i + 1}`, text: "" })), votes: {} };
+        } else if (params.poll) {
           const question = String(params.poll.question || "").trim().slice(0, 300);
           const options = (Array.isArray(params.poll.options) ? params.poll.options : [])
             .map((o) => String(o || "").trim().slice(0, 80))
@@ -3329,7 +3443,9 @@ class DiscordBackendServer {
           this.channelPermissionError(actorId, channelId, "SEND_MESSAGES", "Você não tem permissão para enviar mensagens aqui.") ||
           (attachment && this.channelPermissionError(actorId, channelId, "ATTACH_FILES", "Você não tem permissão para enviar arquivos aqui.")) ||
           (poll && this.channelPermissionError(actorId, channelId, "CREATE_POLLS", "Você não tem permissão para criar enquetes aqui.")) ||
-          (/https?:\/\//i.test(text) && this.channelPermissionError(actorId, channelId, "EMBED_LINKS", "Você não tem permissão para enviar links aqui."));
+          // Encrypted text: the app says whether it has links (the server can't see)
+          ((/https?:\/\//i.test(text) || (params.hasLinks && e2eCrypto.isEncryptedMessage(text))) &&
+            this.channelPermissionError(actorId, channelId, "EMBED_LINKS", "Você não tem permissão para enviar links aqui."));
         if (denied) return denied;
 
         const now = Date.now();
@@ -3646,6 +3762,7 @@ class DiscordBackendServer {
         if (guild.owner_id === actorId) return { ok: false, status: 400, error: "Você é o dono deste servidor: para sair, apague o servidor nas configurações." };
         const removed = this.db.prepare(`DELETE FROM guild_members WHERE guild_id = ? AND user_id = ?`).run(guildId, actorId);
         if (!removed.changes) return { ok: false, status: 404, error: "Você não faz parte deste servidor." };
+        this.e2eMemberRemoved(guildId, actorId);
         for (const ch of this.db.prepare(`SELECT id FROM channels WHERE guild_id = ?`).all(guildId)) {
           const room = this.voiceRooms.get(ch.id);
           if (room?.delete(actorId)) this.broadcastEvent("RTC_ROOM_UPDATED", { channelId: ch.id, participants: Array.from(room.values()) });
@@ -3682,6 +3799,7 @@ class DiscordBackendServer {
           return { ok: false, status: 403, error: "Você só pode expulsar membros com cargo abaixo do seu." };
         }
         this.db.prepare(`DELETE FROM guild_members WHERE guild_id = ? AND user_id = ?`).run(guildId, targetUserId);
+        this.e2eMemberRemoved(guildId, targetUserId);
         for (const ch of this.db.prepare(`SELECT id FROM channels WHERE guild_id = ?`).all(guildId)) {
           const room = this.voiceRooms.get(ch.id);
           if (room?.delete(targetUserId)) this.broadcastEvent("RTC_ROOM_UPDATED", { channelId: ch.id, participants: Array.from(room.values()) });
@@ -3718,6 +3836,7 @@ class DiscordBackendServer {
           .prepare(`INSERT OR REPLACE INTO guild_bans (guild_id, user_id, banned_by, reason, created_at) VALUES (?, ?, ?, ?, ?)`)
           .run(guildId, targetUserId, actorId, reason, now);
         this.db.prepare(`DELETE FROM guild_members WHERE guild_id = ? AND user_id = ?`).run(guildId, targetUserId);
+        this.e2eMemberRemoved(guildId, targetUserId);
         // Out of any voice channel of this server too
         for (const ch of this.db.prepare(`SELECT id FROM channels WHERE guild_id = ?`).all(guildId)) {
           const room = this.voiceRooms.get(ch.id);
@@ -3853,6 +3972,7 @@ class DiscordBackendServer {
           // Messages are not tied to channels by a foreign key: remove them first
           const del = this.db.prepare(`DELETE FROM messages WHERE channel_id = ?`);
           for (const chId of channelIds) del.run(chId);
+          this.e2eForgetChannels(channelIds);
           this.db.prepare(`DELETE FROM guilds WHERE id = ?`).run(guildId);
           this.db.exec("COMMIT");
         } catch (err) {
@@ -4014,6 +4134,7 @@ class DiscordBackendServer {
         const ch = this.db.prepare(`SELECT * FROM channels WHERE id = ? AND guild_id = ?`).get(channelId, guildId);
         if (!ch) return { ok: false, error: "Canal não encontrado." };
         this.db.prepare(`DELETE FROM channels WHERE id = ?`).run(channelId);
+        this.e2eForgetChannels([channelId]);
         this.db.prepare(`DELETE FROM messages WHERE channel_id = ?`).run(channelId);
         this.db
           .prepare(`INSERT INTO audit_logs (id, guild_id, actor_id, action, time_label, created_at) VALUES (?, ?, ?, ?, ?, ?)`)

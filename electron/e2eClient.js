@@ -30,10 +30,16 @@ class E2eClient {
     return res;
   }
 
-  // Opens my copy of every epoch I have
-  unlockMine(userId, channelId, info) {
+  // Opens my copy of every epoch I have. A copy made for my current key that
+  // doesn't open was handed over broken (or on purpose): it is turned down so
+  // another member hands over a good one.
+  unlockMine(userId, channelId, info, token) {
     const priv = this.getMyKey(userId);
     if (!priv) return 0;
+    let mine = null;
+    try {
+      mine = c.fingerprint(c.publicKeyOf(priv));
+    } catch (_) {}
     let opened = 0;
     for (const entry of info.mine || []) {
       const k = this.cacheKey(userId, channelId, entry.epoch);
@@ -42,10 +48,17 @@ class E2eClient {
         continue;
       }
       try {
-        this.channelKeys.set(k, c.unwrapChannelKey(entry.wrapped, priv, channelId, entry.epoch));
+        const key = c.unwrapChannelKey(entry.wrapped, priv, channelId, entry.epoch);
+        // Opens, but isn't the key its creator published proof of: planted
+        const check = info.checks?.[entry.epoch];
+        if (check && c.keyCheck(key, channelId, entry.epoch) !== check) throw new Error("chave que não confere");
+        this.channelKeys.set(k, key);
         opened++;
       } catch (_) {
         // A copy for an old key of mine (before a password reset): someone re-shares it
+        if (mine && entry.forKey === mine && token !== undefined) {
+          Promise.resolve(this.callServer("rejectChannelKey", { channelId, epoch: entry.epoch }, token)).catch(() => {});
+        }
       }
     }
     return opened;
@@ -77,33 +90,40 @@ class E2eClient {
   // Current key of the conversation, creating it when it isn't protected yet.
   // { ok:false, reason } when it can't be protected (plain sending stays allowed
   // only while the conversation was never protected).
+  //   DM:      protected once both people have keys
+  //   server:  protected right away (members without keys yet get theirs later);
+  //            after someone leaves, the next message starts a new key
   async currentKey(userId, channelId, token) {
     if (!this.getMyKey(userId)) return { ok: false, reason: "NO_ACCOUNT_KEY" };
     for (let attempt = 0; attempt < 3; attempt++) {
       const info = await this.info(channelId, token);
-      if (info.epoch > 0) {
-        this.unlockMine(userId, channelId, info);
+      if (info.epoch > 0 && !info.rotatePending) {
+        this.unlockMine(userId, channelId, info, token);
         this.reshareMissing(userId, channelId, info, token).catch(() => {});
         const key = this.channelKeys.get(this.cacheKey(userId, channelId, info.epoch));
         return key ? { ok: true, epoch: info.epoch, key } : { ok: false, reason: "NO_CHANNEL_KEY", protected: true };
       }
-      if (info.members.some((m) => !m.publicKey)) return { ok: false, reason: "MEMBER_WITHOUT_KEYS" };
+      if (info.kind !== "guild" && info.members.some((m) => !m.publicKey)) return { ok: false, reason: "MEMBER_WITHOUT_KEYS" };
+      const epoch = info.epoch + 1;
       const key = c.newChannelKey();
       const res = await this.callServer(
         "createChannelKey",
         {
           channelId,
-          epoch: 1,
-          keys: info.members.map((m) => ({ userId: m.userId, wrapped: c.wrapChannelKey(key, m.publicKey, channelId, 1), forKey: m.forKey }))
+          epoch,
+          keyCheck: c.keyCheck(key, channelId, epoch),
+          keys: info.members
+            .filter((m) => m.publicKey)
+            .map((m) => ({ userId: m.userId, wrapped: c.wrapChannelKey(key, m.publicKey, channelId, epoch), forKey: m.forKey }))
         },
         token
       );
       if (res?.ok) {
-        this.channelKeys.set(this.cacheKey(userId, channelId, 1), key);
-        return { ok: true, epoch: 1, key, created: true };
+        this.channelKeys.set(this.cacheKey(userId, channelId, epoch), key);
+        return { ok: true, epoch, key, created: true };
       }
-      if (res?.code !== "EPOCH_CONFLICT") return { ok: false, reason: res?.code || "CREATE_FAILED", error: res?.error };
-      // Someone else protected it at the same moment: use theirs
+      if (res?.code !== "EPOCH_CONFLICT") return { ok: false, reason: res?.code || "CREATE_FAILED", error: res?.error, protected: info.epoch > 0 };
+      // Someone else made the key at the same moment: use theirs
     }
     return { ok: false, reason: "CREATE_FAILED" };
   }
@@ -128,7 +148,7 @@ class E2eClient {
       if (!key && !info) {
         try {
           info = await this.info(channelId, token);
-          this.unlockMine(userId, channelId, info);
+          this.unlockMine(userId, channelId, info, token);
           this.reshareMissing(userId, channelId, info, token).catch(() => {});
         } catch (_) {
           info = { mine: [] };
@@ -152,7 +172,7 @@ class E2eClient {
   // PC's copies of the conversations we share
   async reshare(userId, channelId, token) {
     const info = await this.info(channelId, token);
-    this.unlockMine(userId, channelId, info);
+    this.unlockMine(userId, channelId, info, token);
     return this.reshareMissing(userId, channelId, info, token);
   }
 }

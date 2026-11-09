@@ -555,6 +555,111 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     );
   }
 
+  // ---- End-to-end server channels ------------------------------------------------
+  {
+    server.authAttempts.clear();
+    const { E2eClient } = require("../electron/e2eClient");
+    const e2eCrypto = require("../electron/e2eCrypto");
+    const raw = (a, p, tk) => rawRpc(port, a, p, tk);
+    const keys = new Map(); // userId -> private key, one "PC" each
+    const tag = crypto.randomBytes(3).toString("hex");
+    const signUp = (name) =>
+      authCall(raw, "register", { email: `${name}_${tag}@teste.dev`, username: `${name}_${tag}`, displayName: name, password: `${name}Senha2026x`, acceptPolicy: true, adultConfirmed: true }, null, (id, der) => keys.set(id, der));
+    const pc = () => new E2eClient({ callServer: raw, getMyKey: (id) => keys.get(id) || null });
+    const Dono = await signUp("dono");
+    const Bia = await signUp("biag");
+    const Caio = await signUp("caiog");
+    const g = await rawRpc(port, "createGuild", { name: "Servidor E2E " + tag, isPublic: true }, Dono.sessionToken);
+    const ch = g.generalChannelId;
+    await rawRpc(port, "joinPublicGuild", { guildId: g.guildId }, Bia.sessionToken);
+    // Someone from before (no keys yet) is in the server too
+    const legacyId = "u_lgg" + tag;
+    const s3 = crypto.randomBytes(16).toString("hex");
+    server.db
+      .prepare(
+        `INSERT INTO users (id, email, username, password_hash, display_name, created_at, updated_at, version, email_verified, policy_version_accepted, adult_confirmed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, '1.0', 1)`
+      )
+      .run(legacyId, `${legacyId}@teste.dev`, legacyId, `scrypt$${s3}$${crypto.scryptSync("Velha2026x", s3, 64).toString("hex")}`, "Velha", "01 Jan 2026", Date.now());
+    server.db.prepare(`INSERT INTO guild_members (guild_id, user_id, roles_json, joined_at) VALUES (?, ?, '[]', ?)`).run(g.guildId, legacyId, Date.now());
+
+    const segredo = "segredo do servidor " + crypto.randomBytes(4).toString("hex");
+    const pcDono = pc();
+    const sealed1 = await pcDono.encrypt(Dono.user.id, ch, { v: 1, t: segredo }, Dono.sessionToken);
+    check("Canal de servidor fica protegido na primeira mensagem (mesmo com alguém ainda sem chaves)", sealed1.ok && sealed1.epoch === 1, sealed1.reason || "");
+    const sent1 = await rawRpc(port, "sendMessage", { channelId: ch, content: sealed1.content }, Dono.sessionToken);
+    const stored1 = server.sealer.open(server.db.prepare(`SELECT content FROM messages WHERE id = ?`).get(sent1.message?.id || "")?.content);
+    check("Servidor guarda só o texto cifrado do canal", sent1.ok && String(stored1).startsWith("e2e1:") && !String(stored1).includes(segredo));
+    const biaOpen = await pc().decryptMany(Bia.user.id, ch, [{ id: "x", content: sent1.message.content }], Bia.sessionToken);
+    check("Outro membro abre a mensagem do canal", biaOpen[0]?.envelope?.t === segredo);
+    const plainG = await rawRpc(port, "sendMessage", { channelId: ch, content: "em claro" }, Bia.sessionToken);
+    check("Canal protegido recusa texto em claro (app antigo)", !plainG.ok && plainG.code === "UPDATE_REQUIRED");
+    const noCheck = await rawRpc(port, "createChannelKey", { channelId: (await rawRpc(port, "createChannel", { guildId: g.guildId, name: "outro", type: "text" }, Dono.sessionToken)).channelId, epoch: 1, keys: [] }, Dono.sessionToken);
+    check("Chave de canal de servidor exige a prova da chave", !noCheck.ok);
+
+    // Polls: question and options only inside the encrypted message
+    const pergunta = "qual pizza " + tag;
+    const sealedPoll = await pcDono.encrypt(Dono.user.id, ch, { v: 1, t: "", p: { q: pergunta, o: ["calabresa", "marguerita"] } }, Dono.sessionToken);
+    const pollSent = await rawRpc(port, "sendMessage", { channelId: ch, content: sealedPoll.content, poll: { e2e: true, count: 2 } }, Dono.sessionToken);
+    const pollRow = server.sealer.open(server.db.prepare(`SELECT poll_json FROM messages WHERE id = ?`).get(pollSent.message?.id || "")?.poll_json);
+    check("Enquete protegida: o servidor não vê pergunta nem opções", pollSent.ok && !String(pollRow).includes(pergunta) && !String(pollRow).includes("calabresa"));
+    const vote = await rawRpc(port, "votePoll", { messageId: pollSent.message.id, optionId: "o2" }, Bia.sessionToken);
+    check("Votar em enquete protegida funciona", vote.ok && (vote.poll.votes.o2 || []).includes(Bia.user.id));
+    const plainPoll = await rawRpc(port, "sendMessage", { channelId: ch, content: sealedPoll.content, poll: { question: "q?", options: ["a", "b"] } }, Dono.sessionToken);
+    check("Enquete em claro num canal protegido é recusada", !plainPoll.ok);
+
+    // Links: the app declares them, the server still applies the permission
+    const guildRow = server.db.prepare(`SELECT everyone_permissions_json FROM guilds WHERE id = ?`).get(g.guildId);
+    const everyone = server.getEveryonePermissions({ everyone_permissions_json: guildRow.everyone_permissions_json }).filter((f) => f !== "EMBED_LINKS");
+    server.db.prepare(`UPDATE guilds SET everyone_permissions_json = ? WHERE id = ?`).run(JSON.stringify(everyone), g.guildId);
+    const linkSealed = await pc().encrypt(Bia.user.id, ch, { v: 1, t: "olha https://exemplo.dev" }, Bia.sessionToken);
+    const linkTry = await rawRpc(port, "sendMessage", { channelId: ch, content: linkSealed.content, hasLinks: true }, Bia.sessionToken);
+    check("Permissão de links vale também em mensagens cifradas", !linkTry.ok && linkTry.status === 403);
+    server.db.prepare(`UPDATE guilds SET everyone_permissions_json = ? WHERE id = ?`).run(guildRow.everyone_permissions_json, g.guildId);
+
+    // New member: an online member's app hands over the keys, history opens
+    await rawRpc(port, "joinPublicGuild", { guildId: g.guildId }, Caio.sessionToken);
+    const before = await pc().decryptMany(Caio.user.id, ch, [{ id: "x", content: sent1.message.content }], Caio.sessionToken);
+    const handed = await pc().reshare(Bia.user.id, ch, Bia.sessionToken);
+    const after = await pc().decryptMany(Caio.user.id, ch, [{ id: "x", content: sent1.message.content }], Caio.sessionToken);
+    check("Novo membro recebe a chave de outro membro sozinho e lê o histórico", Boolean(before[0]?.locked) && handed >= 1 && after[0]?.envelope?.t === segredo);
+
+    // Planted copy: a member hands over a key that isn't the channel's
+    const Davi = await signUp("davig");
+    await rawRpc(port, "joinPublicGuild", { guildId: g.guildId }, Davi.sessionToken);
+    const infoD = await rawRpc(port, "getChannelKeyInfo", { channelId: ch }, Caio.sessionToken);
+    const dPub = infoD.members.find((m) => m.userId === Davi.user.id);
+    const planted = e2eCrypto.wrapChannelKey(e2eCrypto.newChannelKey(), dPub.publicKey, ch, 1);
+    const plant = await rawRpc(port, "shareChannelKey", { channelId: ch, epoch: 1, targetUserId: Davi.user.id, wrapped: planted, forKey: dPub.forKey }, Caio.sessionToken);
+    const pcDavi = pc();
+    const tricked = await pcDavi.decryptMany(Davi.user.id, ch, [{ id: "x", content: sent1.message.content }], Davi.sessionToken);
+    await new Promise((r) => setTimeout(r, 150));
+    const gone = !server.db.prepare(`SELECT 1 FROM channel_keys WHERE channel_id = ? AND epoch = 1 AND user_id = ?`).get(ch, Davi.user.id);
+    const replant = await rawRpc(port, "shareChannelKey", { channelId: ch, epoch: 1, targetUserId: Davi.user.id, wrapped: planted, forKey: dPub.forKey }, Caio.sessionToken);
+    check("Cópia plantada é recusada pelo app de quem recebe", plant.ok && Boolean(tricked[0]?.locked) && gone);
+    check("Quem plantou não consegue entregar outra cópia", !replant.ok && replant.code === "SHARE_REFUSED");
+    await pc().reshare(Bia.user.id, ch, Bia.sessionToken);
+    const fixed = await pc().decryptMany(Davi.user.id, ch, [{ id: "x", content: sent1.message.content }], Davi.sessionToken);
+    check("Outro membro entrega a chave certa e a mensagem abre", fixed[0]?.envelope?.t === segredo);
+
+    // Someone is kicked: their copies go, the next message uses a new key
+    const kick = await rawRpc(port, "kickMember", { guildId: g.guildId, targetUserId: Bia.user.id }, Dono.sessionToken);
+    const biaRows = server.db.prepare(`SELECT COUNT(*) AS n FROM channel_keys WHERE channel_id = ? AND user_id = ?`).get(ch, Bia.user.id).n;
+    check("Quem é expulso perde as cópias das chaves do servidor", kick.ok && biaRows === 0);
+    const oldKey = await rawRpc(port, "sendMessage", { channelId: ch, content: e2eCrypto.encryptMessage({ v: 1, t: "velha" }, crypto.randomBytes(32), ch, 1) }, Caio.sessionToken);
+    check("Depois de alguém sair, a chave antiga não serve mais para enviar", !oldKey.ok && oldKey.code === "E2E_STALE");
+    const segredo2 = "depois da saída " + tag;
+    const sealed2 = await pc().encrypt(Caio.user.id, ch, { v: 1, t: segredo2 }, Caio.sessionToken);
+    const sent2 = await rawRpc(port, "sendMessage", { channelId: ch, content: sealed2.content }, Caio.sessionToken);
+    const epoch2Bia = server.db.prepare(`SELECT 1 FROM channel_keys WHERE channel_id = ? AND epoch = 2 AND user_id = ?`).get(ch, Bia.user.id);
+    const donoReads = await pc().decryptMany(Dono.user.id, ch, [{ id: "x", content: sent2.message?.content }], Dono.sessionToken);
+    check("Próxima mensagem cria chave nova sem quem saiu", sealed2.ok && sealed2.epoch === 2 && sent2.ok && !epoch2Bia && donoReads[0]?.envelope?.t === segredo2);
+    const biaInfo = await rawRpc(port, "getChannelKeyInfo", { channelId: ch }, Bia.sessionToken);
+    check("Quem saiu não recebe mais nada das chaves do canal", !biaInfo.ok && biaInfo.status === 403);
+    const noRotate = await rawRpc(port, "createChannelKey", { channelId: ch, epoch: 3, keyCheck: "0".repeat(64), keys: [] }, Caio.sessionToken);
+    check("Ninguém troca a chave à toa (só depois de alguém sair)", !noRotate.ok && noRotate.code === "EPOCH_CONFLICT");
+  }
+
   // ---- Calls: nobody stays in a call as a ghost ----------------------------------
   const voiceCh = server.db.prepare(`SELECT id FROM channels WHERE guild_id = ? AND type = 'voice' LIMIT 1`).get(guildId);
   const joinedCall = await rpc(port, "joinVoiceChannel", { guildId, channelId: voiceCh?.id }, tokenPeer);
