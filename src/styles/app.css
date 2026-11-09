@@ -8405,3 +8405,36 @@ select optgroup {
   margin-top: 6px;
   font-size: 12px;
 }
+
+/* "Contas neste dispositivo": remove an account from this PC */
+.saved-account-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.saved-account-remove {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  opacity: 0.55;
+}
+.saved-account-row:hover .saved-account-remove,
+.saved-account-remove:focus-visible {
+  opacity: 1;
+}
+.saved-account-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-normal);
+  background: var(--bg-input, rgba(0, 0, 0, 0.25));
+}
+.saved-account-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}

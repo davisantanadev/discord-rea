@@ -771,16 +771,29 @@ function renderAuthScreen(state) {
               ${savedAccounts.length === 0 ? `<div style="font-size:12px;color:var(--text-muted);">Nenhuma conta salva ainda. Entre uma vez e ela aparecerá aqui.</div>` : ""}
               ${savedAccounts
                 .map(
-                  (u) => `
-                <button
-                  class="btn btn-secondary"
-                  style="width:100%;justify-content:flex-start;height:36px;padding:0 10px;"
-                  data-action="quick-switch-user"
-                  data-user-id="${u.id}"
-                >
-                  <span style="font-weight:700;">${escapeHtml(u.displayName)}</span>
-                  <span style="font-size:11px;color:var(--text-muted);">@${escapeHtml(u.username)}</span>
-                </button>
+                  (u) =>
+                    uiState.confirmRemoveAccount === u.id
+                      ? `
+                <div class="saved-account-confirm" data-testid="saved-account-confirm">
+                  <span>Remover <strong>@${escapeHtml(u.username)}</strong> deste PC? A conta continua existindo; para usá-la aqui de novo, entre com a senha.</span>
+                  <div class="saved-account-confirm-actions">
+                    <button type="button" class="btn btn-secondary" data-action="cancel-remove-saved-account">Cancelar</button>
+                    <button type="button" class="btn btn-danger" data-action="remove-saved-account" data-user-id="${u.id}" data-testid="remove-saved-account-confirm">Remover</button>
+                  </div>
+                </div>`
+                      : `
+                <div class="saved-account-row">
+                  <button
+                    class="btn btn-secondary"
+                    style="flex:1;min-width:0;justify-content:flex-start;height:36px;padding:0 10px;"
+                    data-action="quick-switch-user"
+                    data-user-id="${u.id}"
+                  >
+                    <span style="font-weight:700;">${escapeHtml(u.displayName)}</span>
+                    <span style="font-size:11px;color:var(--text-muted);">@${escapeHtml(u.username)}</span>
+                  </button>
+                  <button type="button" class="icon-btn saved-account-remove" data-action="ask-remove-saved-account" data-user-id="${u.id}" title="Remover deste PC" aria-label="Remover @${escapeHtml(u.username)} deste PC" data-testid="saved-account-remove">${Icons.close}</button>
+                </div>
               `
                 )
                 .join("")}
@@ -8520,6 +8533,24 @@ async function handleGlobalClick(e) {
       if (state.auth.mode !== "reset") uiState.passwordReset = null;
       renderApp();
       break;
+    // "Contas neste dispositivo": takes the account (its saved login and its
+    // key, sealed by Windows) off this PC; the account itself is untouched
+    case "ask-remove-saved-account":
+      uiState.confirmRemoveAccount = btn.getAttribute("data-user-id");
+      renderApp();
+      break;
+    case "cancel-remove-saved-account":
+      uiState.confirmRemoveAccount = null;
+      renderApp();
+      break;
+    case "remove-saved-account": {
+      const id = btn.getAttribute("data-user-id");
+      uiState.confirmRemoveAccount = null;
+      store.forgetAccount(id);
+      showToast("Conta removida deste PC.");
+      renderApp();
+      break;
+    }
     case "reset-password-restart":
       uiState.passwordReset = null;
       renderApp();
