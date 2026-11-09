@@ -633,6 +633,61 @@ function renderTitlebar(state) {
   `;
 }
 
+// "Esqueci minha senha": e-mail -> code -> new password
+function renderPasswordResetForm() {
+  const r = uiState.passwordReset || {};
+  const err = r.error ? `<div class="form-error">${escapeHtml(r.error)}</div>` : `<div id="auth-error-msg" class="form-error"></div>`;
+  const back = `
+    <div style="font-size:13px;color:var(--text-muted);">
+      Lembrou a senha?
+      <button style="color:var(--link-color);font-weight:600;" data-action="switch-auth-mode" data-mode="login">Entrar</button>
+    </div>`;
+  if (!r.email) {
+    return `
+      <div>
+        <h2 style="font-size:24px;color:var(--header-primary);text-align:center;">Recuperar a senha</h2>
+        <p style="font-size:14px;color:var(--text-muted);text-align:center;margin-top:4px;">Enviamos um código para o e-mail da sua conta.</p>
+      </div>
+      <form id="auth-reset-request-form" style="display:flex;flex-direction:column;gap:14px;" data-testid="reset-request-form">
+        <div class="form-group">
+          <label class="form-label">E-mail da conta *</label>
+          <input class="form-input" name="email" type="email" autocomplete="email" placeholder="voce@exemplo.com" required />
+        </div>
+        ${err}
+        <button type="submit" class="btn btn-primary" style="width:100%;" ${r.busy ? "disabled" : ""}>${r.busy ? "Enviando…" : "Enviar código"}</button>
+      </form>
+      ${back}`;
+  }
+  return `
+    <div>
+      <h2 style="font-size:24px;color:var(--header-primary);text-align:center;">Criar uma nova senha</h2>
+      <p style="font-size:14px;color:var(--text-muted);text-align:center;margin-top:4px;">Digite o código enviado para <strong>${escapeHtml(r.sentTo || r.email)}</strong>.${
+        r.devCode ? ` Código de teste: <strong>${escapeHtml(r.devCode)}</strong>` : ""
+      }</p>
+    </div>
+    <form id="auth-reset-confirm-form" style="display:flex;flex-direction:column;gap:12px;" data-testid="reset-confirm-form">
+      <div class="form-group">
+        <label class="form-label">Código *</label>
+        <input class="form-input" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Nova senha *</label>
+        <input class="form-input" name="newPassword" type="password" autocomplete="new-password" placeholder="8+ caracteres, com letras e números" required />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Repita a nova senha *</label>
+        <input class="form-input" name="confirmPassword" type="password" autocomplete="new-password" required />
+      </div>
+      <p style="font-size:12px;color:var(--text-muted);">Por segurança, o Huddle sai da sua conta em todos os outros aparelhos.</p>
+      ${err}
+      <button type="submit" class="btn btn-primary" style="width:100%;" ${r.busy ? "disabled" : ""}>${r.busy ? "Salvando…" : "Salvar e entrar"}</button>
+    </form>
+    <div style="font-size:13px;color:var(--text-muted);display:flex;gap:12px;flex-wrap:wrap;">
+      <button style="color:var(--link-color);font-weight:600;" data-action="reset-password-restart">Usar outro e-mail ou reenviar</button>
+      <button style="color:var(--link-color);font-weight:600;" data-action="switch-auth-mode" data-mode="login">Voltar ao login</button>
+    </div>`;
+}
+
 function renderAuthScreen(state) {
   const mode = state.auth.mode || "login";
   const savedAccounts = store.getSavedAccounts();
@@ -644,7 +699,9 @@ function renderAuthScreen(state) {
         <div class="auth-card">
           <div class="auth-left">
             ${
-              mode === "register"
+              mode === "reset"
+                ? renderPasswordResetForm()
+                : mode === "register"
                 ? `
               <h2 style="font-size:24px;color:var(--header-primary);text-align:center;">Criar uma conta real</h2>
               <form id="auth-register-form" style="display:flex;flex-direction:column;gap:12px;">
@@ -693,6 +750,7 @@ function renderAuthScreen(state) {
                 <div class="form-group">
                   <label class="form-label">Senha *</label>
                   <input class="form-input" name="password" type="password" autocomplete="current-password" required />
+                  <button type="button" class="link-btn auth-forgot" data-action="switch-auth-mode" data-mode="reset" data-testid="forgot-password">Esqueci minha senha</button>
                 </div>
                 <div id="auth-error-msg" class="form-error"></div>
                 <button type="submit" class="btn btn-primary" style="width:100%;">Entrar</button>
@@ -6270,6 +6328,46 @@ function bindFormEvents() {
     });
   }
 
+  const resetRequestForm = document.getElementById("auth-reset-request-form");
+  if (resetRequestForm) {
+    resetRequestForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = String(new FormData(resetRequestForm).get("email") || "").trim();
+      uiState.passwordReset = { busy: true };
+      renderApp();
+      const res = await store.requestPasswordReset(email);
+      uiState.passwordReset = res.ok
+        ? { email, sentTo: res.sentTo, devCode: res.devCode || null }
+        : { error: res.error || "Não foi possível enviar o código." };
+      renderApp();
+    });
+  }
+  const resetConfirmForm = document.getElementById("auth-reset-confirm-form");
+  if (resetConfirmForm) {
+    resetConfirmForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(resetConfirmForm);
+      const r = uiState.passwordReset || {};
+      if (fd.get("newPassword") !== fd.get("confirmPassword")) {
+        uiState.passwordReset = { ...r, error: "As duas senhas não são iguais." };
+        renderApp();
+        return;
+      }
+      uiState.passwordReset = { ...r, busy: true, error: null };
+      renderApp();
+      const res = await store.resetPassword(r.email, fd.get("code"), fd.get("newPassword"));
+      if (res.ok) {
+        uiState.passwordReset = null;
+        store.getState().auth.mode = "login";
+        showToast("Senha nova salva. Bem-vindo(a) de volta!");
+        renderApp();
+      } else {
+        uiState.passwordReset = { ...r, busy: false, error: res.error || "Não foi possível trocar a senha." };
+        renderApp();
+      }
+    });
+  }
+
   // E-mail verification gate
   const gateForm = document.getElementById("email-gate-form");
   if (gateForm) {
@@ -8419,6 +8517,11 @@ async function handleGlobalClick(e) {
       break;
     case "switch-auth-mode":
       state.auth.mode = btn.getAttribute("data-mode");
+      if (state.auth.mode !== "reset") uiState.passwordReset = null;
+      renderApp();
+      break;
+    case "reset-password-restart":
+      uiState.passwordReset = null;
       renderApp();
       break;
     case "quick-switch-user": {

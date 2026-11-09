@@ -8398,3 +8398,10 @@ select optgroup {
   bottom: -4px;
   right: -4px;
 }
+
+/* "Esqueci minha senha" under the password field */
+.auth-forgot {
+  align-self: flex-end;
+  margin-top: 6px;
+  font-size: 12px;
+}

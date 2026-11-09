@@ -68,6 +68,12 @@ Atualizado na versão 1.2.27.
 - Contas antigas mudam sozinhas: no próximo login com senha, ou na primeira
   confirmação de senha numa sessão salva. Depois disso, o servidor recusa a
   senha em texto (código `UPDATE_REQUIRED`), e o cadastro só aceita o formato novo.
+- "Esqueci minha senha": código por e-mail (nunca devolvido na resposta, só
+  aos testes com `ECO_DEV_RESET_CODES=1`), permissão de uso único por 10 min,
+  20 pedidos por rede a cada 15 min. A senha nova vira chaves no PC; se o PC
+  ainda tem a chave da conta (ela fica enquanto a conta está em "Contas neste
+  dispositivo"), a mesma chave é mantida; senão a conta ganha chaves novas e
+  o servidor avisa `USER_KEYS_CHANGED`. Todas as sessões são encerradas.
 - Limite sem verificação de chaves: um servidor alterado de propósito poderia
   entregar chaves falsas. Protege contra vazamento do banco e dos backups e
   contra leitura por quem administra o servidor.

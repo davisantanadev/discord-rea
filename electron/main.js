@@ -1211,7 +1211,7 @@ function registerIpcHandlers(backend) {
     }
   };
   ipcMain.handle("ECO_AUTH_CALL", async (_e, action, params, sessionToken) => {
-    return authCall(callServer, String(action || ""), params || {}, sessionToken || null, rememberAccountKey);
+    return authCall(callServer, String(action || ""), params || {}, sessionToken || null, rememberAccountKey, getAccountKey);
   });
   ipcMain.handle("ECO_ACCOUNT_KEY_STATUS", (_e, userId) => ({ ready: Boolean(getAccountKey(String(userId || ""))) }));
   ipcMain.on("ECO_ACCOUNT_KEY_FORGET", (_e, userId) => forgetAccountKey(String(userId || "")));

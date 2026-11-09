@@ -42,6 +42,10 @@ const PRESENCE_GRACE_MS = 10 * 1000;
 // that never send it (older versions) are only removed when their connection closes.
 const VOICE_PING_STALE_MS = 45 * 1000;
 const VOICE_SWEEP_MS = 15 * 1000;
+// "Esqueci minha senha": requests per network address per 15 minutes, and how
+// long the one-time permission to set the new password lasts after the code
+const RESET_MAX_PER_IP = 20;
+const RESET_TOKEN_TTL_MS = 10 * 60 * 1000;
 const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 
 // Real-time events: the app trades its session for a one-use ticket that lives
@@ -80,6 +84,9 @@ const LARGE_BODY_ACTIONS = new Set(["uploadMedia", "UPLOAD_MEDIA"]);
 // Actions anyone may call without a session
 const PUBLIC_ACTIONS = new Set([
   "prelogin",
+  "requestPasswordReset",
+  "confirmPasswordReset",
+  "completePasswordReset",
   "AUTH_LOGIN",
   "login",
   "AUTH_REGISTER",
@@ -407,6 +414,7 @@ class DiscordBackendServer {
     this.offlineTimers = new Map(); // userId -> pending "went offline" timer
     this.voiceRooms = new Map();
     this.voicePings = new Map(); // userId -> last sign of life from the call
+    this.resetTokens = new Map(); // sha256(token) -> { userId, expiresAt } ("Esqueci minha senha")
     this.voiceSweepTimer = setInterval(() => this.sweepVoiceGhosts(), VOICE_SWEEP_MS);
     this.voiceSweepTimer.unref?.();
     // Server mute/deafen set by moderators, kept per server while the backend runs:
@@ -610,6 +618,31 @@ class DiscordBackendServer {
     // End-to-end encryption: "e2e" accounts log in with a key made from the
     // password on the person's PC (password_hash holds a hash of that key, never
     // of the password); "legacy" ones switch on their next login with the password
+    // "Esqueci minha senha" codes: databases from before only allowed the older
+    // purposes, so the table is rebuilt once with the same rows
+    const vcSql = this.db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'verification_codes'`).get()?.sql || "";
+    if (vcSql && !vcSql.includes("password_reset")) {
+      this.db.exec(`
+        BEGIN;
+        CREATE TABLE verification_codes_new (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          purpose TEXT NOT NULL CHECK(purpose IN ('email_verify', 'email_change', 'phone_verify', 'password_reset')),
+          target TEXT NOT NULL,
+          code_hash TEXT NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          consumed INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO verification_codes_new (id, user_id, purpose, target, code_hash, attempts, created_at, expires_at, consumed)
+          SELECT id, user_id, purpose, target, code_hash, attempts, created_at, expires_at, consumed FROM verification_codes;
+        DROP TABLE verification_codes;
+        ALTER TABLE verification_codes_new RENAME TO verification_codes;
+        CREATE INDEX IF NOT EXISTS idx_verification_user_purpose ON verification_codes(user_id, purpose);
+        COMMIT;
+      `);
+    }
     addCol("users", "auth_mode", "TEXT NOT NULL DEFAULT 'legacy'");
     addCol("users", "kdf_salt", "TEXT");
     addCol("users", "kdf_id", "TEXT");
@@ -686,7 +719,7 @@ class DiscordBackendServer {
       CREATE TABLE IF NOT EXISTS verification_codes (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        purpose TEXT NOT NULL CHECK(purpose IN ('email_verify', 'email_change', 'phone_verify')),
+        purpose TEXT NOT NULL CHECK(purpose IN ('email_verify', 'email_change', 'phone_verify', 'password_reset')),
         target TEXT NOT NULL,
         code_hash TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
@@ -2105,6 +2138,13 @@ class DiscordBackendServer {
     if (isRegister && this.isAuthLimited("register", ip, REGISTER_MAX_PER_IP)) {
       return { ok: false, status: 429, code: "RATE_LIMITED", error: "Muitas contas criadas a partir desta rede. Tente de novo mais tarde." };
     }
+    const isReset = action === "requestPasswordReset" || action === "confirmPasswordReset" || action === "completePasswordReset";
+    if (isReset) {
+      if (this.isAuthLimited("reset", ip, RESET_MAX_PER_IP)) {
+        return { ok: false, status: 429, code: "RATE_LIMITED", error: "Muitas tentativas de recuperar a senha. Aguarde 15 minutos." };
+      }
+      this.countAuthAttempt("reset", ip);
+    }
 
     if (PUBLIC_ACTIONS.has(action)) {
       const res = await this.handleAction(action, clean);
@@ -2243,6 +2283,60 @@ class DiscordBackendServer {
           // Sealed with a key only the person's password produces
           keyBundle: row.auth_mode === "e2e" && !migrated ? row.key_bundle : undefined
         };
+      }
+
+      // "Esqueci minha senha", step 1: a code to the account's e-mail
+      case "requestPasswordReset": {
+        const email = normalizeEmail(params.email);
+        if (!isValidEmail(email)) return { ok: false, error: "Informe o e-mail da sua conta." };
+        const row = this.db.prepare(`SELECT id, email FROM users WHERE LOWER(email) = ?`).get(email);
+        const generic = { ok: true, sentTo: maskEmail(email) };
+        if (!row) return generic;
+        const issued = await this.issueVerificationCode(row.id, "password_reset", row.email);
+        if (!issued.ok) return issued;
+        // The code is never handed back here (anyone could ask for anyone's
+        // code), except to the test suite when it asks for it explicitly
+        if (issued.devCode && process.env.ECO_DEV_RESET_CODES === "1") generic.devCode = issued.devCode;
+        if (!issued.delivered && !generic.devCode) {
+          return { ok: false, status: 503, error: "O envio de e-mails não está configurado neste servidor." };
+        }
+        return generic;
+      }
+
+      // Step 2: the code becomes a one-time permission to set the new password
+      case "confirmPasswordReset": {
+        const email = normalizeEmail(params.email);
+        const row = this.db.prepare(`SELECT id FROM users WHERE LOWER(email) = ?`).get(email);
+        if (!row) return { ok: false, error: "Código incorreto." };
+        const check = await this.checkVerificationCode(row.id, "password_reset", params.code);
+        if (!check.ok) return check;
+        const resetToken = crypto.randomBytes(32).toString("base64url");
+        this.resetTokens.set(crypto.createHash("sha256").update(resetToken).digest("hex"), {
+          userId: row.id,
+          expiresAt: Date.now() + RESET_TOKEN_TTL_MS
+        });
+        return { ok: true, resetToken, userId: row.id };
+      }
+
+      // Step 3: new password, made into keys on the person's PC. Every session
+      // is signed out; the e-mail is proven, so it counts as confirmed.
+      case "completePasswordReset": {
+        const key = crypto.createHash("sha256").update(String(params.resetToken || "")).digest("hex");
+        const entry = this.resetTokens.get(key);
+        this.resetTokens.delete(key);
+        if (!entry || entry.expiresAt < Date.now()) return { ok: false, error: "O prazo para criar a nova senha acabou. Peça um novo código." };
+        const problem = accountKeys.validateMaterial(params);
+        if (problem) return { ok: false, error: problem };
+        const before = this.db.prepare(`SELECT public_key FROM users WHERE id = ?`).get(entry.userId);
+        if (!before) return { ok: false, error: "Conta não encontrada." };
+        this.applyAccountMaterial(entry.userId, params);
+        const now = Date.now();
+        this.db.prepare(`UPDATE users SET password_updated_at = ?, email_verified = 1 WHERE id = ?`).run(now, entry.userId);
+        this.db.prepare(`UPDATE sessions SET revoked = 1 WHERE user_id = ?`).run(entry.userId);
+        this.logPrivacyEvent(entry.userId, "PASSWORD_RESET", params.publicKey === before.public_key ? "chaves mantidas" : "chaves novas");
+        // New keys: the others' apps hand this account the keys of its conversations again
+        if (params.publicKey !== before.public_key) this.broadcastEvent("USER_KEYS_CHANGED", { userId: entry.userId });
+        return { ok: true };
       }
 
       // The current account's key settings (to prove the current password, or change it)

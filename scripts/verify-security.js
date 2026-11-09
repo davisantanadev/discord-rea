@@ -14,6 +14,7 @@ const path = require("path");
 const http = require("http");
 const crypto = require("crypto");
 const { authCall } = require("../electron/authClient");
+const { loadAppConfig } = require("../electron/appConfig");
 const accountKeys = require("../electron/accountKeys");
 const { DiscordBackendServer } = require("../electron/backendServer");
 const { readSignedManifest } = require("../electron/updateSignature");
@@ -69,7 +70,9 @@ async function startServer(env = {}) {
     process.env[k] = v;
   }
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "huddle-sec-"));
-  const server = new DiscordBackendServer({ dataDir, seedDemoData: false });
+  // Never the real e-mail service: codes stay inside the test
+  const config = { ...loadAppConfig(), serverUrl: "", publicUrl: "", supabase: { url: "", publishableKey: "" } };
+  const server = new DiscordBackendServer({ dataDir, seedDemoData: false, config });
   const port = await server.startHttpServer(0, "127.0.0.1");
   for (const [k, v] of Object.entries(saved)) {
     if (v === undefined) delete process.env[k];
@@ -376,6 +379,76 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     check("Sessão antiga: confirmar a senha converte a conta e troca a senha", oldStyle.ok && sessChange.ok && sessRow.auth_mode === "e2e", sessChange.error || "");
     const sessLogin = await rpc(port, "login", { emailOrUsername: sessId, password: sessPw + "N1" });
     check("Depois da conversão, a senha nova entra", sessLogin.ok);
+    server.handleClientRequest = original;
+  }
+
+  // ---- "Esqueci minha senha" -------------------------------------------------------
+  {
+    server.authAttempts.clear();
+    const seen = [];
+    const original = server.handleClientRequest.bind(server);
+    server.handleClientRequest = (action, params, token, meta) => {
+      seen.push(JSON.stringify(params || {}));
+      return original(action, params, token, meta);
+    };
+    const call = (action, params, token, getLocalKey = () => null) =>
+      authCall((a, p, tk) => rawRpc(port, a, p, tk), action, params, token, (id, der) => lastKeys.set(id, der), getLocalKey);
+    const pubOf = (der) =>
+      crypto.createPublicKey(crypto.createPrivateKey({ key: der, format: "der", type: "pkcs8" })).export({ type: "spki", format: "der" }).toString("base64");
+
+    const pw = "Lembra" + crypto.randomBytes(4).toString("hex") + "3";
+    const uname = "rec_" + crypto.randomBytes(3).toString("hex");
+    const email = `${uname}@teste.dev`;
+    const reg = await rpc(port, "register", { email, username: uname, displayName: "Rec", password: pw });
+    const userId = reg.user?.id;
+    const keyBefore = lastKeys.get(userId);
+    const oldToken = reg.sessionToken;
+
+    delete process.env.ECO_DEV_RESET_CODES;
+    const noCode = await rawRpc(port, "requestPasswordReset", { email });
+    check("O código de recuperação nunca vem na resposta", noCode.devCode === undefined);
+    const unknown = await rawRpc(port, "requestPasswordReset", { email: "naoexiste@teste.dev" });
+    check("E-mail sem conta recebe a mesma resposta genérica", unknown.ok && unknown.devCode === undefined);
+
+    process.env.ECO_DEV_RESET_CODES = "1";
+    server.db.prepare(`UPDATE verification_codes SET created_at = created_at - 600000 WHERE user_id = ?`).run(userId);
+    const req1 = await rawRpc(port, "requestPasswordReset", { email });
+    const wrongCode = await call("resetPassword", { email, code: "000000" === req1.devCode ? "111111" : "000000", newPassword: "NovaSenha" + crypto.randomBytes(3).toString("hex") + "1" });
+    check("Código errado não troca a senha", !wrongCode.ok);
+
+    // Same PC (it still has the account's key): the key survives the reset
+    const newPw = "Recuperada" + crypto.randomBytes(3).toString("hex") + "8";
+    seen.length = 0;
+    const reset1 = await call("resetPassword", { email, code: req1.devCode, newPassword: newPw }, null, (id) => (id === userId ? keyBefore : null));
+    const row1 = server.db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
+    check("Recuperar a senha funciona e já entra na conta", reset1.ok && Boolean(reset1.sessionToken), reset1.error || "");
+    check("A nova senha não sai do PC durante a recuperação", !seen.some((s) => s.includes(newPw)));
+    check("No mesmo PC, a recuperação mantém a chave da conta", reset1.keysKept === true && Boolean(keyBefore) && row1.public_key === pubOf(keyBefore));
+    const oldSession = await rawRpc(port, "getMyKdf", {}, oldToken);
+    check("A recuperação encerra as sessões que estavam abertas", !oldSession.ok);
+    const oldPwLogin = await rpc(port, "login", { emailOrUsername: uname, password: pw });
+    const newPwLogin = await rpc(port, "login", { emailOrUsername: uname, password: newPw });
+    check("Depois da recuperação: senha antiga não entra, nova entra", !oldPwLogin.ok && newPwLogin.ok);
+
+    // Another PC (no key here): the account gets new keys
+    server.db.prepare(`UPDATE verification_codes SET created_at = created_at - 600000 WHERE user_id = ?`).run(userId);
+    const req2 = await rawRpc(port, "requestPasswordReset", { email });
+    const newPw2 = newPw + "B2";
+    const reset2 = await call("resetPassword", { email, code: req2.devCode, newPassword: newPw2 });
+    const row2 = server.db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
+    check("Em outro PC, a recuperação cria chaves novas e entra", reset2.ok && reset2.keysKept === false && row2.public_key !== row1.public_key, reset2.error || "");
+
+    // The one-time permission can't be used twice
+    server.db.prepare(`UPDATE verification_codes SET created_at = created_at - 600000 WHERE user_id = ?`).run(userId);
+    const req3 = await rawRpc(port, "requestPasswordReset", { email });
+    const conf = await rawRpc(port, "confirmPasswordReset", { email, code: req3.devCode });
+    const { material } = await accountKeys.buildAccountMaterial("Outra" + crypto.randomBytes(3).toString("hex") + "9");
+    const first = await rawRpc(port, "completePasswordReset", { resetToken: conf.resetToken, ...material });
+    const second = await rawRpc(port, "completePasswordReset", { resetToken: conf.resetToken, ...material });
+    check("A permissão de criar a senha nova vale uma vez só", conf.ok && first.ok && !second.ok);
+    const usedCode = await rawRpc(port, "confirmPasswordReset", { email, code: req3.devCode });
+    check("O código de recuperação não vale duas vezes", !usedCode.ok);
+    delete process.env.ECO_DEV_RESET_CODES;
     server.handleClientRequest = original;
   }
 

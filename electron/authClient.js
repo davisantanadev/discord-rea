@@ -24,7 +24,7 @@ function isUnknownAction(res) {
 }
 
 function needsPassword(action, params) {
-  return action === "login" || action === "AUTH_LOGIN" || action === "register" || action === "AUTH_REGISTER" || (params && "currentPassword" in params);
+  return ["login", "AUTH_LOGIN", "register", "AUTH_REGISTER", "resetPassword"].includes(action) || (params && "currentPassword" in params);
 }
 
 async function login(callServer, params, token, onKeys) {
@@ -113,8 +113,28 @@ async function withCurrentPassword(callServer, action, params, token, onKeys) {
   return callServer(action, rest, token);
 }
 
-async function authCall(callServer, action, params = {}, token = null, onKeys = () => {}) {
+// "Esqueci minha senha": e-mail code + new password. When this PC still has
+// the account's key (the app was signed in here), the same key is sealed with
+// the new password and nothing is lost; otherwise the account gets new keys.
+async function resetPassword(callServer, params, onKeys, getLocalKey) {
+  const email = String(params.email || "").trim();
+  const newPassword = String(params.newPassword || "");
+  const problem = validateNewPassword(newPassword);
+  if (problem) return { ok: false, error: problem };
+  const confirmed = await callServer("confirmPasswordReset", { email, code: params.code }, null);
+  if (!confirmed?.ok) return confirmed;
+  const localKey = getLocalKey(confirmed.userId) || null;
+  const { material, privateKeyDer } = await buildAccountMaterial(newPassword, localKey);
+  const done = await callServer("completePasswordReset", { resetToken: confirmed.resetToken, ...material }, null);
+  if (!done?.ok) return done;
+  onKeys(confirmed.userId, privateKeyDer);
+  const res = await login(callServer, { emailOrUsername: email, password: newPassword }, null, onKeys);
+  return res?.ok ? { ...res, keysKept: Boolean(localKey) } : res;
+}
+
+async function authCall(callServer, action, params = {}, token = null, onKeys = () => {}, getLocalKey = () => null) {
   try {
+    if (action === "resetPassword") return await resetPassword(callServer, params, onKeys, getLocalKey);
     if (action === "login" || action === "AUTH_LOGIN") return await login(callServer, params, token, onKeys);
     if (action === "register" || action === "AUTH_REGISTER") return await register(callServer, params, token, onKeys);
     if (params && "currentPassword" in params) return await withCurrentPassword(callServer, action, params, token, onKeys);

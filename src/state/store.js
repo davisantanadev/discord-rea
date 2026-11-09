@@ -722,14 +722,15 @@ class Store {
   }
 
   // Removes an account from "Contas neste dispositivo" (e.g. it was deleted)
+  // The account's private key (sealed by Windows) stays on this PC while the
+  // account is listed here, so "Esqueci minha senha" on this PC keeps it
   forgetAccount(userId) {
     this.setSavedAccounts(this.getSavedAccounts().filter((a) => a.id !== userId));
+    if (typeof window !== "undefined") window.DiscordNative?.auth?.forgetKey?.(userId);
   }
 
   forgetAccountSession(userId) {
     this.setSavedAccounts(this.getSavedAccounts().map((a) => (a.id === userId ? { ...a, sessionToken: null } : a)));
-    // The account's private key leaves this PC with its session
-    if (typeof window !== "undefined") window.DiscordNative?.auth?.forgetKey?.(userId);
   }
 
   hasSavedSession(userId) {
@@ -760,6 +761,18 @@ class Store {
 
   async login(emailOrUsername, password) {
     const res = await NativeBridge.rpc("login", { emailOrUsername, password });
+    if (!res.ok) return res;
+    return this.startSession(res);
+  }
+
+  // "Esqueci minha senha": a code to the e-mail, then the new password (which
+  // becomes keys in the app's main process, like a login) and straight in
+  async requestPasswordReset(email) {
+    return NativeBridge.rpc("requestPasswordReset", { email });
+  }
+
+  async resetPassword(email, code, newPassword) {
+    const res = await NativeBridge.rpc("resetPassword", { email, code, newPassword });
     if (!res.ok) return res;
     return this.startSession(res);
   }
@@ -891,9 +904,10 @@ class Store {
   async deleteMyAccount({ currentPassword, confirm }) {
     const res = await NativeBridge.rpc("deleteMyAccount", { currentPassword, confirm });
     if (!res.ok) return res;
-    // The account no longer exists: leave the call and drop it from this PC
+    const deletedId = this.state.auth.currentUserId;
+    // The account no longer exists: leave the call and drop it (and its key) from this PC
     if (this.state.voice.connectedChannelId) await this.leaveVoiceChannel().catch(() => {});
-    this.forgetAccountSession(this.state.auth.currentUserId);
+    this.forgetAccount(deletedId);
     NativeBridge.setSessionToken(null);
     if (this.unsubscribeEvents) {
       this.unsubscribeEvents();

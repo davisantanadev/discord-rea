@@ -9,7 +9,8 @@ export const CHANGELOG = [
     items: [
       "Sua senha não sai mais do seu PC: o app manda ao servidor só uma chave feita a partir dela.",
       "Cada conta ganha as chaves que vão proteger as mensagens de ponta a ponta nas próximas versões. Não precisa fazer nada.",
-      "Contas antigas passam para o novo login sozinhas, no próximo login ou ao confirmar a senha."
+      "Contas antigas passam para o novo login sozinhas, no próximo login ou ao confirmar a senha.",
+      "Novo \"Esqueci minha senha\" na tela de login: um código chega no seu e-mail e você cria uma senha nova."
     ]
   },
   {

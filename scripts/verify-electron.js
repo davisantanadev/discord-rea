@@ -191,7 +191,7 @@ async function setupTestEnvironment() {
   const { authCall } = require("../electron/authClient");
   global.__accountKeys = new Map();
   ipcMain.handle("ECO_AUTH_CALL", async (_e, action, params, sessionToken) =>
-    authCall((a, p, tk) => backendServer.handleClientRequest(a, p || {}, tk || null), action, params || {}, sessionToken || null, (id, der) => global.__accountKeys.set(id, der))
+    authCall((a, p, tk) => backendServer.handleClientRequest(a, p || {}, tk || null), action, params || {}, sessionToken || null, (id, der) => global.__accountKeys.set(id, der), (id) => global.__accountKeys.get(id) || null)
   );
   ipcMain.handle("ECO_ACCOUNT_KEY_STATUS", (_e, userId) => ({ ready: global.__accountKeys.has(userId) }));
   ipcMain.on("ECO_ACCOUNT_KEY_FORGET", (_e, userId) => global.__accountKeys.delete(userId));

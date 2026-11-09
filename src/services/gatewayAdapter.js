@@ -69,7 +69,7 @@ export const NativeBridge = {
     // Anything carrying a password is handed to the app's main process, which
     // sends the server a key made from it instead (end-to-end encryption)
     const carriesPassword =
-      ["login", "AUTH_LOGIN", "register", "AUTH_REGISTER"].includes(action) || (params && "currentPassword" in params);
+      ["login", "AUTH_LOGIN", "register", "AUTH_REGISTER", "resetPassword"].includes(action) || (params && "currentPassword" in params);
     if (carriesPassword && this.isElectron() && window.DiscordNative.auth?.call) {
       return window.DiscordNative.auth.call(action, params, token);
     }
