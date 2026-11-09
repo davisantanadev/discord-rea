@@ -1745,6 +1745,31 @@ function registerIpcHandlers(backend) {
     mainWindow.webContents.downloadURL(parsed.href);
   });
 
+  // A protected photo/video/audio only exists decrypted inside the app: to open
+  // it outside, a copy goes to a temp folder and the system opens it. Only plain
+  // media types, never anything that could run.
+  ipcMain.handle("DISCORD_OPEN_MEDIA_COPY", async (_e, name, base64) => {
+    try {
+      const ext = path.extname(String(name || "")).toLowerCase();
+      if (![".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".mp4", ".webm", ".mov", ".m4v", ".mp3", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".flac"].includes(ext)) return { ok: false };
+      const data = Buffer.from(String(base64 || ""), "base64");
+      if (!data.length || data.length > 120 * 1024 * 1024) return { ok: false };
+      const dir = path.join(os.tmpdir(), "huddle-aberto");
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `${Date.now().toString(36)}${ext}`);
+      fs.writeFileSync(file, data);
+      const err = await shell.openPath(file);
+      // Cleanup: copies older than a day
+      for (const f of fs.readdirSync(dir)) {
+        const p = path.join(dir, f);
+        if (Date.now() - fs.statSync(p).mtimeMs > 24 * 3600 * 1000) fs.rmSync(p, { force: true });
+      }
+      return { ok: !err };
+    } catch (_) {
+      return { ok: false };
+    }
+  });
+
   ipcMain.handle("DISCORD_FILE_MANAGER_SHOW_SAVE_DIALOG", async (_e, options) => {
     if (!mainWindow || mainWindow.isDestroyed()) return { canceled: true };
     return dialog.showSaveDialog(mainWindow, options || {});

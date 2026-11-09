@@ -59,6 +59,7 @@ const DiscordNative = {
     set: (key, value) => ipcRenderer.invoke("DISCORD_SETTINGS_SET", key, value),
     getSync: (key, defaultValue) => ipcRenderer.sendSync("DISCORD_SETTINGS_GET_SYNC", key, defaultValue),
     downloadUrl: (url) => ipcRenderer.send("DISCORD_DOWNLOAD_URL", url),
+    openMediaCopy: (name, base64) => ipcRenderer.invoke("DISCORD_OPEN_MEDIA_COPY", name, base64),
     updateBackgroundColor: (color) => ipcRenderer.send("DISCORD_SETTINGS_UPDATE_BACKGROUND_COLOR", color)
   },
   userDataCache: {

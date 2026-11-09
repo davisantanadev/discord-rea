@@ -3,6 +3,16 @@
 // o que mudou no código. Ao publicar uma versão nova, acrescente a entrada aqui.
 export const CHANGELOG = [
   {
+    version: "1.2.36",
+    date: "2026-11-09",
+    title: "Fotos, vídeos e áudios no chat",
+    items: [
+      "Corrigido: foto colada (Ctrl+V) e arquivos enviados em conversas protegidas agora aparecem de verdade, com Salvar e Abrir funcionando. Fotos que já tinham sido enviadas com defeito voltam a abrir.",
+      "Áudios e vídeos enviados têm um player novo, no estilo do tema do app: tocar/pausar, barra de progresso, velocidade, volume e tela cheia.",
+      "Spoiler: a foto (ou vídeo) aparece borrada no formato original; clique para revelar e use o botão do olho para esconder de novo."
+    ]
+  },
+  {
     version: "1.2.35",
     date: "2026-11-09",
     title: "Política de Privacidade 1.1",

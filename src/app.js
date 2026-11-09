@@ -47,6 +47,20 @@ const SOUND_PRESETS = [
   { id: "custom", label: "Arquivo de Áudio Personalizado" }
 ];
 
+// Spoiler photos/videos the person has uncovered (until they cover them again)
+const spoilerOpen = new Set();
+
+const svgIcon = (body, size = 18) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+const PlayerIcons = {
+  play: svgIcon('<polygon points="7 4 20 12 7 20 7 4" fill="currentColor"/>', 18),
+  pause: svgIcon('<rect x="6" y="4" width="4" height="16" fill="currentColor"/><rect x="14" y="4" width="4" height="16" fill="currentColor"/>', 18),
+  volume: svgIcon('<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>', 16),
+  muted: svgIcon('<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>', 16),
+  fullscreen: svgIcon('<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>', 16),
+  eyeOff: svgIcon('<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>', 16)
+};
+
 const uiState = {
   activeModal: null, // "create-server" | "create-channel" | "invite" | "quick-switcher" | "rea-info" | "custom-status" | "screenshare-picker"
   modalPayload: null,
@@ -1747,9 +1761,27 @@ async function openE2eFile(att) {
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     const opened = await NativeBridge.e2e("decryptFile", btoa(bin), att.e2eKey);
     if (!opened?.ok) throw new Error("decrypt");
-    const raw = atob(opened.data);
-    const out = new Uint8Array(raw.length);
+    let raw = atob(opened.data);
+    // Files sent by versions up to 1.2.35 were encrypted together with the text
+    // "data:<type>;base64,": the real file is still inside, shifted. Read it back.
+    const old = /^data[A-Za-z0-9+/]{0,40}?base64/.exec(btoa(raw));
+    if (old) {
+      let tail = btoa(raw).slice(old[0].length);
+      if (tail.length % 4 === 1) tail = tail.slice(0, -1); // a stray last character: the final bits are lost
+      try {
+        raw = atob(tail + "=".repeat((4 - (tail.length % 4)) % 4));
+      } catch (_) {}
+    }
+    let out = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    if (old) {
+      // That reading loses the very last byte: put back the one every picture format ends with
+      const last = out[out.length - 1];
+      const fill = (n) => (out = Uint8Array.from([...out, n]));
+      if (out[0] === 0x89 && out[1] === 0x50 && last === 0x60 && out[out.length - 2] === 0x42) fill(0x82); // PNG: end of the IEND checksum
+      else if (out[0] === 0xff && out[1] === 0xd8 && last === 0xff) fill(0xd9); // JPEG: end marker
+      else if (out[0] === 0x47 && out[1] === 0x49 && last !== 0x3b) fill(0x3b); // GIF: trailer
+    }
     e2eFileCache.set(key, { blobUrl: URL.createObjectURL(new Blob([out], { type: att.mimeType || "application/octet-stream" })) });
   } catch (_) {
     e2eFileCache.set(key, { failed: true });
@@ -1757,44 +1789,81 @@ async function openE2eFile(att) {
   renderApp();
 }
 
+function formatPlayerTime(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// Audio/video player in the app's own look (the browser's grey controls clash
+// with the themes). Its inner pieces are kept between renders (data-keep-children)
+// so playback is never interrupted; syncPlayer() paints the live state.
+function renderMediaPlayer(kind, url) {
+  const src = escapeHtml(url);
+  const media =
+    kind === "video"
+      ? `<video class="hp-media" src="${src}" preload="metadata" playsinline data-action="player-toggle"></video>`
+      : `<audio class="hp-media" src="${src}" preload="metadata"></audio>`;
+  return `
+    <div class="hplayer ${kind}" data-key="pl:${src}" data-keep-children data-testid="attachment-${kind}">
+      ${media}
+      <div class="hp-bar">
+        <button type="button" class="hp-play" data-action="player-toggle" aria-label="Reproduzir" data-testid="player-play">${PlayerIcons.play}</button>
+        <div class="hp-center">
+          <input type="range" class="hp-seek" min="0" max="1000" step="1" value="0" style="--pct:0%" aria-label="Posição" />
+          <div class="hp-times"><span class="hp-cur">0:00</span><span class="hp-dur">0:00</span></div>
+        </div>
+        <button type="button" class="hp-chip" data-action="player-speed" title="Velocidade" aria-label="Velocidade">1x</button>
+        <button type="button" class="hp-icon" data-action="player-mute" title="Som" aria-label="Som">${PlayerIcons.volume}</button>
+        ${kind === "video" ? `<button type="button" class="hp-icon" data-action="player-fullscreen" title="Tela cheia" aria-label="Tela cheia">${PlayerIcons.fullscreen}</button>` : ""}
+      </div>
+    </div>`;
+}
+
 function renderAttachment(att) {
   if (!att) return "";
+  const spoilerKey = att.url || att.name || "";
   if (att.e2eKey) {
     const cached = e2eFileCache.get(att.url);
-    if (!cached || cached.pending) {
+    if (att.previewUrl) {
+      // The sender's own file: shown from the copy still in memory, no waiting
+      att = { ...att, url: att.previewUrl, e2eKey: null };
+    } else if (!cached || cached.pending) {
       if (!cached) queueMicrotask(() => openE2eFile(att));
       return `<div class="message-attachment-card"><div class="message-file-box e2e-file-pending">${Icons.lock}<span class="message-file-name">Abrindo arquivo protegido…</span></div></div>`;
-    }
-    if (cached.failed) {
+    } else if (cached.failed) {
       return `<div class="message-attachment-card"><div class="message-file-box">${Icons.lock}<span class="message-file-name">Não foi possível abrir o arquivo protegido.</span></div></div>`;
+    } else {
+      att = { ...att, url: cached.blobUrl, e2eKey: null };
     }
-    att = { ...att, url: cached.blobUrl, e2eKey: null };
   }
   const url = att.url || att.dataUrl || "";
   const mediaKind = url && !att.isImage ? attachmentMediaKind(att) : null;
+  const hidden = Boolean(att.spoiler) && !spoilerOpen.has(spoilerKey);
+  const keyAttr = `data-spoiler-key="${escapeHtml(spoilerKey)}"`;
+  const saveBtn = (cls) =>
+    `<button type="button" class="${cls}" data-action="download-file" data-url="${escapeHtml(url)}" data-name="${escapeHtml(att.name)}" title="Baixar ${escapeHtml(att.name)}" aria-label="Baixar" data-testid="attachment-download">${Icons.download}</button>`;
+  const hideBtn = att.spoiler && !hidden ? `<button type="button" class="spoiler-hide-btn" data-action="toggle-spoiler-img" ${keyAttr} title="Voltar a ocultar (spoiler)" aria-label="Ocultar spoiler" data-testid="spoiler-hide">${PlayerIcons.eyeOff}<span>Spoiler</span></button>` : "";
+  const cover = hidden ? `<button type="button" class="spoiler-cover" data-action="toggle-spoiler-img" ${keyAttr} aria-label="Revelar spoiler" data-testid="spoiler-cover"><span>SPOILER</span></button>` : "";
   if (mediaKind) {
-    const saveBtn = `<button type="button" class="message-file-download-btn" data-action="download-file" data-url="${escapeHtml(url)}" data-name="${escapeHtml(att.name)}" title="Baixar ${escapeHtml(att.name)}" data-testid="attachment-download">${Icons.download}</button>`;
     return `
       <div class="message-attachment-card media ${mediaKind}">
         <div class="message-media-head">
           <span class="message-file-name">${escapeHtml(att.name)}</span>
           <span class="message-file-size">${escapeHtml(att.size || "")}</span>
-          ${saveBtn}
+          ${mediaKind === "video" ? hideBtn : ""}
+          ${saveBtn("message-file-download-btn")}
         </div>
-        ${
-          mediaKind === "video"
-            ? `<video class="message-media-player" src="${escapeHtml(url)}" controls preload="metadata" playsinline data-testid="attachment-video"></video>`
-            : `<audio class="message-media-player" src="${escapeHtml(url)}" controls preload="metadata" data-testid="attachment-audio"></audio>`
-        }
+        <div class="hmedia-wrap ${hidden ? "spoilered" : ""}">${mediaKind === "video" ? cover : ""}${renderMediaPlayer(mediaKind, url)}</div>
       </div>`;
   }
   if (att.isImage && url) {
     return `
-      <div class="message-attachment-card image ${att.spoiler ? "spoiler" : ""}">
-        <img class="message-attachment-img" src="${escapeHtml(url)}" alt="${escapeHtml(att.name)}" loading="lazy" decoding="async"
-          data-action="open-media-viewer" data-url="${escapeHtml(url)}" data-name="${escapeHtml(att.name)}" title="Clique para ampliar" />
-        ${att.spoiler ? `<button type="button" class="spoiler-cover" data-action="reveal-spoiler">SPOILER</button>` : ""}
-        <button type="button" class="attachment-save-btn" data-action="download-file" data-url="${escapeHtml(url)}" data-name="${escapeHtml(att.name)}" title="Salvar imagem" aria-label="Salvar imagem">${Icons.download}</button>
+      <div class="message-attachment-card image ${hidden ? "spoilered" : ""}">
+        <img class="message-attachment-img" src="${escapeHtml(url)}" alt="${escapeHtml(att.name)}" decoding="async"
+          data-action="${hidden ? "toggle-spoiler-img" : "open-media-viewer"}" ${keyAttr} data-url="${escapeHtml(url)}" data-name="${escapeHtml(att.name)}" title="${hidden ? "Clique para revelar" : "Clique para ampliar"}" />
+        ${cover}
+        ${hideBtn}
+        ${hidden ? "" : saveBtn("attachment-save-btn")}
       </div>`;
   }
   const inner = `
@@ -1882,7 +1951,7 @@ function renderStagedAttachmentBanner(att, clearAction) {
   return `
     <div class="staged-attachment" data-testid="staged-attachment">
       <div class="staged-attachment-preview ${att.spoiler ? "spoiler" : ""}">
-        ${att.isImage ? `<img src="${escapeHtml(att.url)}" alt="" />` : `<span class="staged-attachment-file">${Icons.file}</span>`}
+        ${att.isImage && (att.previewUrl || !att.e2e) ? `<img src="${escapeHtml(att.previewUrl || att.url)}" alt="" />` : `<span class="staged-attachment-file">${Icons.file}</span>`}
         ${att.spoiler ? `<span class="staged-spoiler-tag">SPOILER</span>` : ""}
       </div>
       <div class="staged-attachment-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}<span>${escapeHtml(att.size || "")}</span></div>
@@ -1903,8 +1972,8 @@ function renderMediaViewer() {
       <img src="${escapeHtml(v.url)}" alt="${escapeHtml(v.name || "")}" data-media-viewer-img />
       <div class="media-viewer-bar">
         <span class="media-viewer-name">${escapeHtml(v.name || "")}</span>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="download-file" data-url="${escapeHtml(v.url)}">${Icons.download}<span>Salvar</span></button>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="open-link" data-url="${escapeHtml(v.url)}">Abrir no navegador</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="download-file" data-url="${escapeHtml(v.url)}" data-name="${escapeHtml(v.name || "imagem")}" data-testid="viewer-save">${Icons.download}<span>Salvar</span></button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="${v.url.startsWith("blob:") ? "open-media-copy" : "open-link"}" data-url="${escapeHtml(v.url)}" data-name="${escapeHtml(v.name || "imagem")}" data-testid="viewer-open">${v.url.startsWith("blob:") ? "Abrir" : "Abrir no navegador"}</button>
         <button type="button" class="icon-btn" data-action="close-media-viewer" title="Fechar" aria-label="Fechar">${Icons.close}</button>
       </div>
     </div>
@@ -3478,7 +3547,7 @@ function renderActiveModal(state) {
           </div>
           <form id="edit-attachment-form">
             <div class="modal-body">
-              ${att.isImage ? `<img class="edit-attachment-preview" src="${escapeHtml(att.url)}" alt="" />` : ""}
+              ${att.isImage && (att.previewUrl || !att.e2e) ? `<img class="edit-attachment-preview" src="${escapeHtml(att.previewUrl || att.url)}" alt="" />` : ""}
               <div class="form-group">
                 <label class="form-label">Nome do arquivo</label>
                 <input class="form-input" name="name" type="text" maxlength="120" value="${escapeHtml(att.name)}" required />
@@ -3486,7 +3555,7 @@ function renderActiveModal(state) {
               <label class="checkbox-row" for="attachment-spoiler">
                 <input type="checkbox" class="checkbox-input" id="attachment-spoiler" name="spoiler" ${att.spoiler ? "checked" : ""} />
                 <span class="checkbox-box" aria-hidden="true">${Icons.check}</span>
-                <span class="checkbox-text"><span class="setting-title">Marcar como spoiler</span><span class="setting-desc">A imagem chega borrada e só aparece quando a pessoa clicar.</span></span>
+                <span class="checkbox-text"><span class="setting-title">Marcar como spoiler</span><span class="setting-desc">A foto ou o vídeo chega borrado e só aparece quando a pessoa clicar (e dá para esconder de novo).</span></span>
               </label>
             </div>
             <div class="modal-footer">
@@ -6046,6 +6115,67 @@ function renderContextMenu() {
 // Master Render Cycle & Form / Media Event Binding
 // ==========================================================================
 
+// Paints the live state (time, bar, play/pause icon) of a custom player
+function syncPlayer(p) {
+  const m = p.querySelector(".hp-media");
+  if (!m) return;
+  const dur = Number.isFinite(m.duration) ? m.duration : 0;
+  const seek = p.querySelector(".hp-seek");
+  if (seek && !p.classList.contains("seeking")) {
+    const v = dur ? Math.round((m.currentTime / dur) * 1000) : 0;
+    seek.value = String(v);
+    seek.style.setProperty("--pct", `${v / 10}%`);
+  }
+  seek && (seek.disabled = !dur);
+  const cur = p.querySelector(".hp-cur");
+  const total = p.querySelector(".hp-dur");
+  if (cur) cur.textContent = formatPlayerTime(m.currentTime);
+  if (total) total.textContent = dur ? formatPlayerTime(dur) : "";
+  p.classList.toggle("playing", !m.paused && !m.ended);
+  const playBtn = p.querySelector(".hp-play");
+  const want = !m.paused && !m.ended ? "pause" : "play";
+  if (playBtn && playBtn.getAttribute("data-state") !== want) {
+    playBtn.setAttribute("data-state", want);
+    playBtn.innerHTML = PlayerIcons[want];
+    playBtn.setAttribute("aria-label", want === "pause" ? "Pausar" : "Reproduzir");
+  }
+  const muteBtn = p.querySelector('[data-action="player-mute"]');
+  const muteWant = m.muted ? "muted" : "volume";
+  if (muteBtn && muteBtn.getAttribute("data-state") !== muteWant) {
+    muteBtn.setAttribute("data-state", muteWant);
+    muteBtn.innerHTML = PlayerIcons[muteWant];
+  }
+}
+
+if (typeof document !== "undefined") {
+  for (const ev of ["timeupdate", "loadedmetadata", "durationchange", "play", "pause", "ended", "volumechange"]) {
+    document.addEventListener(
+      ev,
+      (e) => {
+        const p = e.target?.closest?.(".hplayer");
+        if (!p) return;
+        // One thing plays at a time
+        if (ev === "play") document.querySelectorAll(".hplayer .hp-media").forEach((other) => other !== e.target && !other.paused && other.pause());
+        syncPlayer(p);
+      },
+      true
+    );
+  }
+  const seekTo = (e, commit) => {
+    const t = e.target;
+    if (!t?.classList?.contains("hp-seek")) return;
+    const p = t.closest(".hplayer");
+    const m = p?.querySelector(".hp-media");
+    if (!m || !Number.isFinite(m.duration)) return;
+    t.style.setProperty("--pct", `${Number(t.value) / 10}%`);
+    p.classList.add("seeking");
+    m.currentTime = (Number(t.value) / 1000) * m.duration;
+    if (commit) p.classList.remove("seeking");
+  };
+  document.addEventListener("input", (e) => seekTo(e, false));
+  document.addEventListener("change", (e) => seekTo(e, true));
+}
+
 export function renderApp() {
   const state = store.getState();
   const root = document.getElementById("app");
@@ -6388,7 +6518,8 @@ async function stageChatFile(file, channelId = activeChatChannelId()) {
   // Protected conversation: the file is encrypted on this PC; the server only
   // stores bytes it can't read (name, type and key go inside the message)
   if (channelId && (await store.prepareE2eChannel(channelId)).ok) {
-    const sealed = await NativeBridge.e2e("encryptFile", base64Data);
+    // readFileAsBase64 gives a data URL: only the file's own bytes are encrypted
+    const sealed = await NativeBridge.e2e("encryptFile", base64Data.slice(base64Data.indexOf(",") + 1));
     if (!sealed?.ok) {
       showToast("Não foi possível proteger o arquivo.");
       return null;
@@ -6398,14 +6529,14 @@ async function stageChatFile(file, channelId = activeChatChannelId()) {
       showToast(upE2e.error || "Não foi possível enviar o arquivo.");
       return null;
     }
-    return { name: file.name, size: sizeLabel, isImage, url: upE2e.url, mimeType: file.type, e2e: true, e2eKey: sealed.key };
+    return { name: file.name, size: sizeLabel, isImage, url: upE2e.url, mimeType: file.type, e2e: true, e2eKey: sealed.key, previewUrl: URL.createObjectURL(file) };
   }
   const up = await store.uploadMedia({ fileName: file.name, mimeType: file.type, base64Data, kind: isImage ? "attachment" : "file" });
   if (!up.ok) {
     showToast(up.error || "Não foi possível enviar o arquivo.");
     return null;
   }
-  return { name: file.name, size: sizeLabel, isImage, url: up.url, mimeType: up.mimeType };
+  return { name: file.name, size: sizeLabel, isImage, url: up.url, mimeType: up.mimeType, previewUrl: URL.createObjectURL(file) };
 }
 
 // All app processes together, as Windows' Task Manager shows it
@@ -8832,6 +8963,59 @@ async function handleGlobalClick(e) {
       else window.open(url, "_blank");
       break;
     }
+    case "toggle-spoiler-img": {
+      e.stopPropagation();
+      const key = btn.getAttribute("data-spoiler-key") || "";
+      if (spoilerOpen.has(key)) {
+        spoilerOpen.delete(key);
+        btn.closest(".message-attachment-card")?.querySelectorAll("video,audio").forEach((m) => m.pause());
+      } else spoilerOpen.add(key);
+      renderApp();
+      break;
+    }
+    case "player-toggle": {
+      e.stopPropagation();
+      const m = btn.closest(".hplayer")?.querySelector(".hp-media");
+      if (m) (m.paused ? m.play().catch(() => {}) : m.pause());
+      break;
+    }
+    case "player-speed": {
+      e.stopPropagation();
+      const player = btn.closest(".hplayer");
+      const m = player?.querySelector(".hp-media");
+      if (!m) break;
+      const steps = [1, 1.5, 2, 0.75];
+      const next = steps[(steps.indexOf(m.playbackRate) + 1) % steps.length];
+      m.playbackRate = next;
+      btn.textContent = `${next}x`;
+      break;
+    }
+    case "player-mute": {
+      e.stopPropagation();
+      const m = btn.closest(".hplayer")?.querySelector(".hp-media");
+      if (m) m.muted = !m.muted;
+      break;
+    }
+    case "player-fullscreen": {
+      e.stopPropagation();
+      const player = btn.closest(".hplayer");
+      if (document.fullscreenElement) document.exitFullscreen?.();
+      else player?.requestFullscreen?.().catch(() => {});
+      break;
+    }
+    case "open-media-copy": {
+      e.stopPropagation();
+      try {
+        const bytes = new Uint8Array(await (await fetch(btn.getAttribute("data-url"))).arrayBuffer());
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        const res = await window.DiscordNative?.settings?.openMediaCopy?.(btn.getAttribute("data-name") || "imagem.png", btoa(bin));
+        if (!res?.ok) showToast("Não foi possível abrir o arquivo.");
+      } catch (_) {
+        showToast("Não foi possível abrir o arquivo.");
+      }
+      break;
+    }
     case "reveal-spoiler":
       e.stopPropagation();
       btn.closest(".spoiler")?.classList.remove("spoiler");
@@ -10971,6 +11155,7 @@ window.addEventListener("focus", () => {
 });
 
 window.__DISCORD_STORE__ = store;
+window.__DISCORD_STAGE_FILE__ = stageChatFile; // used by the end-to-end checks
 window.__DISCORD_UI_STATE__ = uiState;
 
 window.addEventListener("DOMContentLoaded", async () => {

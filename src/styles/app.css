@@ -1146,8 +1146,8 @@ button {
 .message-attachment-img {
   display: block;
   max-width: 100%;
-  max-height: 280px;
-  object-fit: cover;
+  max-height: 320px;
+  object-fit: contain;
   cursor: zoom-in;
 }
 
@@ -6262,21 +6262,74 @@ body.is-resizing {
   cursor: pointer;
 }
 
-.message-attachment-card.spoiler img {
-  filter: blur(40px);
+/* Spoiler: the photo keeps its shape, blurred, until clicked; it can be covered again */
+.message-attachment-card.image.spoilered {
+  cursor: pointer;
 }
-
+.message-attachment-card.image.spoilered img,
+.hmedia-wrap.spoilered .hplayer {
+  filter: blur(34px) saturate(0.8);
+  transform: scale(1.08);
+  pointer-events: none;
+}
+.message-attachment-card.image.spoilered img {
+  min-width: 140px;
+  min-height: 90px;
+}
+.hmedia-wrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+}
 .spoiler-cover {
   position: absolute;
   inset: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: center;
+  background: rgba(0, 0, 0, 0.32);
+  cursor: pointer;
+}
+.spoiler-cover span {
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12px;
   font-weight: 800;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.1em;
   color: #fff;
-  background: rgba(0, 0, 0, 0.35);
-  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+.spoiler-cover:hover span {
+  background: var(--brand-purple);
+}
+.spoiler-hide-btn {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.6);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.message-attachment-card.image:hover .spoiler-hide-btn,
+.spoiler-hide-btn:focus-visible {
+  opacity: 1;
+}
+.message-media-head .spoiler-hide-btn {
+  position: static;
+  opacity: 1;
+  color: var(--text-muted);
+  background: var(--bg-modifier-hover);
 }
 
 /* File waiting in the message box */
@@ -8520,4 +8573,120 @@ select optgroup {
   margin: 0;
   font-size: 13px;
   color: var(--text-muted);
+}
+
+
+/* ===== Audio / video player in the app's look ===== */
+.hplayer {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-card);
+  border-radius: 8px;
+  overflow: hidden;
+  transition: filter 0.2s;
+}
+.hplayer.audio {
+  border: 1px solid var(--border-faint);
+}
+.hplayer video.hp-media {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  background: #000;
+  cursor: pointer;
+}
+.hplayer audio.hp-media {
+  display: none;
+}
+.hp-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+}
+.hp-play {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: var(--brand-purple);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  transition: transform 0.12s, filter 0.12s;
+}
+.hp-play:hover {
+  filter: brightness(1.12);
+  transform: scale(1.06);
+}
+.hp-center {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.hp-seek {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 14px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.hp-seek::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--brand-purple) var(--pct, 0%), var(--bg-modifier-hover) var(--pct, 0%));
+}
+.hp-seek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 2px var(--brand-purple);
+  transition: transform 0.1s;
+}
+.hp-seek:hover::-webkit-slider-thumb {
+  transform: scale(1.2);
+}
+.hp-seek:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.hp-times {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.hp-chip {
+  flex: none;
+  min-width: 36px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--bg-modifier-hover);
+}
+.hp-chip:hover,
+.hp-icon:hover {
+  color: var(--header-primary);
+}
+.hp-icon {
+  flex: none;
+  display: inline-flex;
+  padding: 5px;
+  border-radius: 6px;
+  color: var(--text-muted);
+}
+.message-attachment-card.media .hplayer.audio {
+  border: none;
 }

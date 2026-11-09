@@ -2466,6 +2466,93 @@ async function runVerification() {
   );
 
   // =========================================================================
+  // Photos, spoiler and the audio/video players in the chat
+  // =========================================================================
+  const mediaCheck = await mainWin.webContents.executeJavaScript(`(async () => {
+    const store = window.__DISCORD_STORE__;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (fn, ms = 6000) => {
+      const t0 = Date.now();
+      let v = fn();
+      while (!v && Date.now() - t0 < ms) { await wait(60); v = fn(); }
+      return v;
+    };
+    store.selectGuild("g_rea", "c_general");
+    await wait(300);
+    const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    // 8x8 red PNG
+    const png = b64ToBytes("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC");
+    // 1 s of silence, 8 kHz 8-bit mono WAV
+    const wav = new Uint8Array(44 + 8000);
+    const dv = new DataView(wav.buffer);
+    const tag = (o, t) => [...t].forEach((c, i) => (wav[o + i] = c.charCodeAt(0)));
+    tag(0, "RIFF"); dv.setUint32(4, 36 + 8000, true); tag(8, "WAVE"); tag(12, "fmt ");
+    dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, 8000, true); dv.setUint32(28, 8000, true); dv.setUint16(32, 1, true); dv.setUint16(34, 8, true);
+    tag(36, "data"); dv.setUint32(40, 8000, true); wav.fill(128, 44);
+
+    const pic = await window.__DISCORD_STAGE_FILE__(new File([png], "imagem-colada-1.png", { type: "image/png" }), "c_general");
+    // A photo sent by an older version (encrypted together with "data:...;base64,") still opens
+    const oldStyle = await (async () => {
+      let bin = ""; png.forEach((b) => (bin += String.fromCharCode(b)));
+      const sealed = await window.DiscordNative.e2e.call("encryptFile", ["data:image/png;base64," + btoa(bin)]);
+      const up = await store.uploadMedia({ fileName: "arquivo.bin", mimeType: "application/octet-stream", base64Data: sealed.sealed, kind: "e2e" });
+      return { name: "antiga.png", size: "1 KB", isImage: true, url: up.url, mimeType: "image/png", e2e: true, e2eKey: sealed.key };
+    })();
+    const oldMsg = await store.sendMessage("c_general", "foto de versão antiga", { attachment: oldStyle });
+    const aud = await window.__DISCORD_STAGE_FILE__(new File([wav], "voz.wav", { type: "audio/wav" }), "c_general");
+    const picMsg = await store.sendMessage("c_general", "foto normal", { attachment: pic });
+    const spoilerMsg = await store.sendMessage("c_general", "foto spoiler", { attachment: { ...pic, spoiler: true } });
+    const audMsg = await store.sendMessage("c_general", "áudio", { attachment: aud });
+
+    const card = (id) => document.querySelector('[data-message-id="' + id + '"]');
+    const imgOk = await waitFor(() => { const i = card(picMsg.id)?.querySelector("img.message-attachment-img"); return i && i.complete && i.naturalWidth > 0; });
+    const oldImgOk = await waitFor(() => { const i = card(oldMsg.id)?.querySelector("img.message-attachment-img"); return i && i.complete && i.naturalWidth > 0; });
+    const spCard = () => card(spoilerMsg.id);
+    const coverShown = await waitFor(() => spCard()?.querySelector('[data-testid="spoiler-cover"]'));
+    const blurred = Boolean(spCard()?.querySelector(".spoilered img")) && getComputedStyle(spCard().querySelector("img")).filter.includes("blur");
+    spCard().querySelector('[data-testid="spoiler-cover"]').click();
+    const revealed = await waitFor(() => !spCard().querySelector('[data-testid="spoiler-cover"]') && spCard().querySelector('[data-testid="spoiler-hide"]'));
+    const clearAfter = !getComputedStyle(spCard().querySelector("img")).filter.includes("blur");
+    spCard().querySelector('[data-testid="spoiler-hide"]').click();
+    const hiddenAgain = await waitFor(() => spCard().querySelector('[data-testid="spoiler-cover"]'));
+
+    // The message is swapped for the server's copy meanwhile: always look it up again
+    const playerNow = () => card(audMsg.id)?.querySelector(".hplayer.audio");
+    await waitFor(() => playerNow() && !card(audMsg.id).classList.contains("pending") && playerNow().querySelector("audio").readyState >= 1);
+    await wait(400);
+    const hasDuration = await waitFor(() => (playerNow()?.querySelector(".hp-dur")?.textContent || "").startsWith("0:0"));
+    playerNow()?.querySelector('[data-testid="player-play"]').click();
+    const playing = await waitFor(() => playerNow() && !playerNow().querySelector("audio").paused);
+    playerNow()?.querySelector('[data-testid="player-play"]').click();
+    const paused = await waitFor(() => playerNow().querySelector("audio").paused);
+    const themed = Boolean(playerNow()) && getComputedStyle(playerNow().querySelector(".hp-play")).backgroundColor !== "rgba(0, 0, 0, 0)";
+
+    // The picture opens in the viewer with working Salvar / Abrir
+    card(picMsg.id).querySelector("img.message-attachment-img").click();
+    const viewer = await waitFor(() => document.querySelector('[data-testid="media-viewer"]'));
+    const viewerButtons = Boolean(viewer?.querySelector('[data-testid="viewer-save"][data-name="imagem-colada-1.png"]') && viewer?.querySelector('[data-testid="viewer-open"]'));
+    document.querySelector('[data-testid="media-viewer"] .icon-btn')?.click();
+
+    return {
+      imageShows: Boolean(imgOk),
+      oldPhotosRecovered: Boolean(oldImgOk),
+      spoilerCovered: Boolean(coverShown) && blurred,
+      spoilerReveals: Boolean(revealed) && clearAfter,
+      spoilerCoversAgain: Boolean(hiddenAgain),
+      audioPlayerThemed: themed && Boolean(hasDuration),
+      audioPlays: Boolean(playing) && Boolean(paused),
+      viewerButtons
+    };
+  })()`);
+  recordTest(
+    "Domain 20b: Chat media (photos, spoiler, audio player)",
+    "A pasted photo renders, spoiler blurs and can be revealed and covered again, audio uses the themed player, viewer has Salvar/Abrir",
+    Object.values(mediaCheck).every(Boolean),
+    JSON.stringify(mediaCheck)
+  );
+
+  // =========================================================================
   // SUITE 26: Verified E-mail Required for Access (requireVerifiedEmail)
   // =========================================================================
   backendServer.config.requireVerifiedEmail = true;
