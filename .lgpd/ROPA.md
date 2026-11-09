@@ -1,0 +1,88 @@
+# Registro de Operações de Tratamento (ROPA, LGPD Art. 37)
+
+**Controlador**: Davi Santana (pessoa física, Brasil), mantenedor do Huddle
+**Contato / encarregado**: ver `.lgpd/encarregado.md`
+**Versão**: 1.0 · **Data**: 2026-11-08 · **Próxima revisão**: 2027-05-08
+
+Titulares: só **usuários adultos** (18+), com confirmação no cadastro. Nenhum dado sensível (Art. 5º, II) é pedido; o conteúdo livre das mensagens pode conter qualquer coisa que o usuário decida escrever. O app não toma **decisão automatizada**.
+
+## A001 — Conta e autenticação
+
+| Campo | Conteúdo |
+|---|---|
+| Finalidade | criar a conta, fazer login, recuperar acesso e verificar o e-mail |
+| Base legal | Art. 7º, V (execução de contrato: Termos de Uso) |
+| Dados | e-mail, @username, nome de exibição, hash scrypt da senha, sessões (datas), códigos de verificação |
+| Fonte | o próprio titular |
+| Operadores | Oracle Cloud (hospedagem), Supabase + Brevo (envio do código por e-mail) |
+| Transferência internacional | sim, só e-mail + código (Supabase/Brevo): `transfers.md` |
+| Retenção | enquanto a conta existir; sessões vencem após 30 dias sem uso; códigos em minutos |
+| Segurança | HTTPS, scrypt com sal, limite de tentativas, sessão com hash no banco, bilhete de uso único no canal de eventos |
+
+## A002 — Perfil
+
+| Campo | Conteúdo |
+|---|---|
+| Finalidade | mostrar o perfil para as pessoas com quem o titular interage |
+| Base legal | Art. 7º, V |
+| Dados | foto, banner, pronomes, sobre mim, status, temas, enquadramento |
+| Retenção | enquanto a conta existir |
+| Segurança | uploads validados (tipo e tamanho); avatar e banner são públicos de propósito (aparecem em convites) |
+
+## A003 — Mensagens e conteúdo
+
+| Campo | Conteúdo |
+|---|---|
+| Finalidade | entregar mensagens, anexos, reações, enquetes e tópicos a quem pode lê-los |
+| Base legal | Art. 7º, V |
+| Dados | texto, anexos, reações, enquetes, respostas, fixadas |
+| Retenção | até o titular apagar a mensagem ou a conta; backups criptografados por 14 dias |
+| Segurança | texto, respostas, enquetes e anexos criptografados no banco (AES-256-GCM, chave fora do banco); anexos só com link assinado que vence; permissões por cargo |
+| Limite | não há criptografia de ponta a ponta: o administrador tem acesso técnico (informado na política) |
+
+## A004 — Relações e servidores
+
+| Campo | Conteúdo |
+|---|---|
+| Finalidade | amizades, bloqueios, notas pessoais, servidores, cargos e apelidos |
+| Base legal | Art. 7º, V |
+| Retenção | enquanto a conta existir; na exclusão, servidores com outros membros passam para outro membro |
+
+## A005 — Chamadas de voz, vídeo e tela
+
+| Campo | Conteúdo |
+|---|---|
+| Finalidade | conectar os participantes da chamada |
+| Base legal | Art. 7º, V |
+| Dados | endereço IP (trocado entre os participantes); áudio e vídeo **não são gravados** |
+| Operadores | servidor STUN/TURN próprio (coturn, Brasil) |
+| Retenção | nada é guardado |
+| Mitigação | opção "Ocultar meu IP nas chamadas" (só retransmissão) |
+
+## A006 — Atividade (opcional)
+
+| Campo | Conteúdo |
+|---|---|
+| Finalidade | mostrar "jogando" ou "ouvindo" no perfil |
+| Base legal | Art. 7º, I (consentimento: o próprio titular liga e desliga) |
+| Dados | nome do jogo e tempo jogado; música e artista do Spotify |
+| Operadores | Apple iTunes (capa da música), Steam CDN (capas dos jogos) |
+| Transferência internacional | sim: `transfers.md` |
+
+## A007 — Segurança e prova de conformidade
+
+| Campo | Conteúdo |
+|---|---|
+| Finalidade | proteger as contas, impedir abuso, comprovar o atendimento de pedidos de privacidade |
+| Base legal | Art. 7º, IX (legítimo interesse) e Art. 7º, VI (exercício de direitos) |
+| Dados | contadores de limite (memória), registros do sistema, `privacy_log` (evento + hash irreversível do id) |
+| Retenção | registros do sistema 30 dias; `privacy_log` 5 anos sem identificar o titular |
+
+## A008 — Busca de GIFs
+
+| Campo | Conteúdo |
+|---|---|
+| Finalidade | buscar e mostrar GIFs quando o titular usa a busca |
+| Base legal | Art. 7º, V |
+| Dados | termo pesquisado (o servidor do Huddle faz a busca na Giphy e na KLIPY, sem dados do titular); IP do titular quando o PC carrega as imagens dos GIFs |
+| Transferência internacional | sim, EUA: `transfers.md` |

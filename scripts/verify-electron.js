@@ -361,7 +361,9 @@ async function runVerification() {
       email: "maria@discord.local",
       displayName: "Maria Clara",
       username: "maria_real",
-      password: "password123"
+      password: "password123",
+      acceptPolicy: true,
+      adultConfirmed: true
     });
     const mariaStartedEmpty = store.getState().guilds.length === 0;
     const mariaJoin = await store.acceptServerInvite(mariaInvite.invite.url);
@@ -2078,7 +2080,7 @@ async function runVerification() {
   // Signaling stays private: a third party cannot send setup messages into the call
   const outsiderBlocked = await mainWin.webContents.executeJavaScript(`(async () => {
     const backend = window.DiscordNative.backend;
-    await backend.rpc("register", { email: "intruso@exemplo.com", username: "intruso", displayName: "Intruso", password: "chaveIntrusa42" });
+    await backend.rpc("register", { email: "intruso@exemplo.com", username: "intruso", displayName: "Intruso", password: "chaveIntrusa42", acceptPolicy: true, adultConfirmed: true });
     const login = await backend.rpc("login", { emailOrUsername: "intruso", password: "chaveIntrusa42" });
     const res = await backend.rpc("RTC_SIGNAL", { channelId: "c_voice_lounge", targetUserId: "u_davis", signalType: "offer", signalData: {} }, login.sessionToken);
     return res.ok === false;
@@ -2142,7 +2144,7 @@ async function runVerification() {
     };
 
     // A brand-new account starts with no servers at all
-    await backend.rpc("register", { email: "banido@exemplo.com", username: "banido", displayName: "Banido", password: "chaveIntrusa42" });
+    await backend.rpc("register", { email: "banido@exemplo.com", username: "banido", displayName: "Banido", password: "chaveIntrusa42", acceptPolicy: true, adultConfirmed: true });
     const login = await backend.rpc("login", { emailOrUsername: "banido", password: "chaveIntrusa42" });
     const firstSnap = await backend.rpc("getStateSnapshot", {}, login.sessionToken);
     const newAccountEmpty = firstSnap.snapshot.guilds.length === 0;
@@ -2424,7 +2426,7 @@ async function runVerification() {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
     await store.logout();
-    const reg = await store.register({ email: "nova.pessoa@exemplo.com", displayName: "Nova Pessoa", username: "nova_pessoa", password: "senhaForte1" });
+    const reg = await store.register({ email: "nova.pessoa@exemplo.com", displayName: "Nova Pessoa", username: "nova_pessoa", password: "senhaForte1", acceptPolicy: true, adultConfirmed: true });
     await wait(150);
     const gateShown = Boolean(document.querySelector('[data-testid="email-gate-screen"]'));
     const appHidden = !document.querySelector('[data-testid="guilds-rail"]');

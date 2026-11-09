@@ -42,7 +42,10 @@ async function build() {
       /^\/\.git($|\/)/,
       /^\/dist($|\/)/,
       /^\/supabase($|\/)/,
-      /^\/docs\/screenshots($|\/)/
+      /^\/docs\/screenshots($|\/)/,
+      // Compliance records and server scripts are for the maintainer, not the app
+      /^\/\.lgpd($|\/)/,
+      /^\/ops($|\/)/
     ]
   });
 

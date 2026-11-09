@@ -1,7 +1,7 @@
 # Segurança do Huddle
 
 Resumo do que protege o app, o servidor e o site, e do que ainda depende de você.
-Atualizado na versão 1.2.15.
+Atualizado na versão 1.2.27.
 
 ## Atualizações assinadas
 - Cada versão publica `manifest.json` (versão, tamanho, SHA-256) e `manifest.sig`
@@ -28,9 +28,10 @@ Atualizado na versão 1.2.15.
 - Notificações do Windows com o nome e o ícone do Huddle (atalho com o ID do app e
   registro em `HKCU\Software\Classes\AppUserModelId`); versões de desenvolvimento e
   os testes não mostram notificações.
-- Login salvo em `%APPDATA%\Eco\auth-store.json` em texto simples (decisão
-  anterior: a criptografia do Windows corrompia o login quando o app era fechado à
-  força). Proteja a conta do Windows.
+- Login salvo em `%APPDATA%\Eco\auth-store.json` criptografado com a proteção do
+  Windows (DPAPI, via `safeStorage`), só depois que a chave dela já está gravada
+  (a falha antiga era a chave se perder num fechamento forçado). Se um dia não
+  abrir, a pessoa só digita a senha de novo.
 
 ## Servidor (backend)
 - Senhas com scrypt e sal; contas novas e trocas de senha exigem 8+ caracteres
@@ -44,6 +45,25 @@ Atualizado na versão 1.2.15.
   24-48 h; avatares, banners e sons continuam públicos.
 - Cabeçalhos `nosniff`, `no-referrer`, `DENY` em tudo; CSP sem scripts na página de convite.
 - Testes: `npm run test:security` (24 verificações tentando burlar cada proteção).
+
+## Dados guardados (1.2.27)
+- Texto das mensagens, respostas, enquetes e dados de anexos criptografados no banco
+  (AES-256-GCM, `electron/dataCrypto.js`). A chave fica em `/etc/eco/data.key`,
+  fora do banco e dos backups: uma cópia do banco sozinha não mostra as mensagens.
+- Backup diário criptografado (`/usr/local/sbin/eco-backup`, chave `/etc/eco/backup.key`),
+  guardado 14 dias. Cópias antigas sem criptografia foram removidas (`ops/privacidade-servidor.sh`).
+- Banco e uploads legíveis só pelo app (UMask 0077); registros do sistema por até 30 dias.
+- Chamadas usam o STUN do próprio servidor (o do Google não vê mais o IP de ninguém) e há
+  a opção "Ocultar meu IP nas chamadas" (só retransmissão).
+
+## Privacidade (LGPD) — pasta `.lgpd/`
+- Política de Privacidade e Termos de Uso v1.0 no app (gerados de `.lgpd/policies/` por
+  `scripts/build-legal.js`) e no site.
+- Cadastro exige 18+ e aceite; contas existentes aceitam uma vez por versão.
+- *Configurações > Privacidade e dados*: baixar meus dados (JSON), excluir minha conta
+  (senha + "EXCLUIR"; servidores passam para outro membro), ocultar IP, documentos.
+- Pedidos registrados em `privacy_log` com hash irreversível (5 anos).
+- ROPA, plano de incidentes, operadores, transferências e pendências em `.lgpd/`.
 
 ## Máquina do servidor
 `ops/endurecer-servidor.sh`: pacotes atualizados, fail2ban no SSH, root sem SSH,
@@ -68,8 +88,9 @@ recusando redes internas.
 6. (Opcional) Certificado de assinatura de código do Windows.
 
 ## Limites que continuam
-- Mensagens ficam no banco do servidor sem criptografia de ponta a ponta: quem
-  administra o servidor consegue lê-las.
-- A voz é P2P: quem está na call vê o IP de quem fala com ele.
+- Sem criptografia de ponta a ponta: o servidor guarda a chave das mensagens para
+  mostrá-las a quem pode ler, então quem administra o servidor consegue lê-las.
+- A voz é P2P por padrão: quem está na call vê o IP de quem fala com ele, a menos
+  que a pessoa ligue "Ocultar meu IP nas chamadas".
 - Dependências de build com alertas moderados do `npm audit` (minimatch, usado só
   ao empacotar; nada disso vai para o app).

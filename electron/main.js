@@ -13,6 +13,7 @@ const {
   desktopCapturer,
   session,
   powerMonitor,
+  safeStorage,
   globalShortcut,
   net,
   nativeImage
@@ -533,16 +534,38 @@ function getSettingsPath() {
 
 // Saved login (session token + accounts used on this device). Kept by the main
 // process and written synchronously, so it survives tray exits, crashes and
-// Task Manager kills. Plain JSON in the user's profile folder: safeStorage was
-// tried, but its key lives in Chromium's lazily written "Local State" file and
-// is lost on a forced kill, which made the saved login unreadable.
+// Task Manager kills (encryption: see loginEncryptionReady below).
 function getAuthStorePath() {
   return path.join(app.getPath("userData"), "auth-store.json");
+}
+
+// The saved login is encrypted with Windows' own protection (DPAPI, through
+// safeStorage): another Windows user, or a copy of the file taken to another
+// PC, can't read it. Chromium writes the key of that protection to "Local
+// State" lazily, and a forced kill before that once made the saved login
+// unreadable; so the file is only encrypted once that key is already on disk
+// (from a previous start). If decrypting ever fails, the person just signs in again.
+function loginEncryptionReady() {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return false;
+    const localState = JSON.parse(fs.readFileSync(path.join(app.getPath("userData"), "Local State"), "utf8"));
+    return Boolean(localState && localState.os_crypt && localState.os_crypt.encrypted_key);
+  } catch (_) {
+    return false;
+  }
 }
 
 function readAuthStore() {
   try {
     const data = JSON.parse(fs.readFileSync(getAuthStorePath(), "utf8"));
+    if (data && typeof data.sealed === "string") {
+      try {
+        const plain = JSON.parse(safeStorage.decryptString(Buffer.from(data.sealed, "base64")));
+        return plain && typeof plain === "object" ? plain : null;
+      } catch (_) {
+        return null;
+      }
+    }
     return data && typeof data === "object" ? data : null;
   } catch (_) {
     return null;
@@ -552,13 +575,23 @@ function readAuthStore() {
 function writeAuthStore(data) {
   try {
     const target = getAuthStorePath();
-    fs.writeFileSync(target + ".tmp", JSON.stringify(data || {}), { encoding: "utf8", mode: 0o600 });
+    const json = JSON.stringify(data || {});
+    const body = loginEncryptionReady() ? JSON.stringify({ sealed: safeStorage.encryptString(json).toString("base64") }) : json;
+    fs.writeFileSync(target + ".tmp", body, { encoding: "utf8", mode: 0o600 });
     fs.renameSync(target + ".tmp", target);
     return true;
   } catch (e) {
     console.error("Failed to save auth store:", e);
     return false;
   }
+}
+
+// A login saved by an older version (plain text) is encrypted on the next start
+function sealLegacyAuthStore() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(getAuthStorePath(), "utf8"));
+    if (raw && typeof raw === "object" && typeof raw.sealed !== "string" && loginEncryptionReady()) writeAuthStore(raw);
+  } catch (_) {}
 }
 
 function getUserDataCachePath() {
@@ -1691,6 +1724,7 @@ app.whenReady().then(async () => {
   }
 
   registerIpcHandlers(backendServer);
+  sealLegacyAuthStore();
   renameOldShortcuts();
   ensureNotificationShortcut();
   setupSystemTray();

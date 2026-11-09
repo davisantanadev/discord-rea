@@ -48,9 +48,15 @@ ssh -i ~/.ssh/eco-server.key ubuntu@129.159.51.96 'set -e; D=/var/www/eco-downlo
 ## Backend (servidor)
 
 Arquivos em `/opt/eco` (dono root), dados em `/var/lib/eco` (usuário `eco`),
-serviço `eco`. Para atualizar: backup do banco com o serviço parado, trocar os
-arquivos de `electron/` que mudaram, `sudo systemctl restart eco`, conferir
-`journalctl -u eco`.
+serviço `eco`. Para atualizar: `sudo /usr/local/sbin/eco-backup antes-<versão>`
+(cópia **criptografada**, guardada 14 dias; nunca copie o `.sqlite` solto),
+trocar os arquivos de `electron/` que mudaram, `sudo systemctl restart eco`,
+conferir `journalctl -u eco`.
+
+Política e termos: edite `.lgpd/policies/`, rode `node scripts/build-legal.js`
+(e `--site ../DiscordRea-WebSite` para o site). Mudança importante = versão nova
+em `PRIVACY_POLICY_VERSION` (`electron/backendServer.js`) e em `scripts/build-legal.js`:
+todo mundo aceita de novo.
 
 Interruptores (variáveis de ambiente no `eco.service`):
 

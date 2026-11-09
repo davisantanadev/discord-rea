@@ -8,6 +8,7 @@ import { morphInnerHTML, bindReplacingDuplicates } from "./ui/morph.js";
 import { syncEmojiPicker, recordEmojiUse, isEmojiPickerOpen, emojiPickerTarget } from "./ui/emojiPicker.js";
 import { attachMentionAutocomplete } from "./ui/mentions.js";
 import { Icons } from "./components/icons.js";
+import { PRIVACY_POLICY_HTML, TERMS_HTML, PRIVACY_CONTACT } from "./legal/documents.js";
 import {
   NativeBridge,
   IntegrationMetadata,
@@ -145,6 +146,9 @@ const uiState = {
   accountFeedback: null, // null | { scope, ok, msg }
   accountDevCode: null, // null | { scope, code } when no e-mail service is configured
   accountBusy: false,
+  legalDoc: null, // "policy" | "terms": document open in the reader
+  privacyFeedback: null, // { scope, ok, msg } in Configurações > Privacidade e dados
+  privacyBusy: false,
 
   // Full profile view: null | { userId, activities: null | [] }
   profileView: null,
@@ -657,8 +661,16 @@ function renderAuthScreen(state) {
                 </div>
                 <div class="form-group">
                   <label class="form-label">Senha *</label>
-                  <input class="form-input" name="password" type="password" placeholder="Mínimo de 6 caracteres" required />
+                  <input class="form-input" name="password" type="password" placeholder="8+ caracteres, com letras e números" required />
                 </div>
+                <label class="legal-check">
+                  <input type="checkbox" name="adultConfirmed" data-testid="register-adult" />
+                  <span>Tenho <strong>18 anos ou mais</strong>.</span>
+                </label>
+                <label class="legal-check">
+                  <input type="checkbox" name="acceptPolicy" data-testid="register-accept-policy" />
+                  <span>Li e aceito a <button type="button" class="link-btn" data-action="open-legal" data-doc="policy">Política de Privacidade</button> e os <button type="button" class="link-btn" data-action="open-legal" data-doc="terms">Termos de Uso</button>.</span>
+                </label>
                 <div id="auth-error-msg" class="form-error"></div>
                 <button type="submit" class="btn btn-primary" style="width:100%;margin-top:4px;">Cadastrar Conta</button>
               </form>
@@ -718,6 +730,7 @@ function renderAuthScreen(state) {
         </div>
       </main>
       ${renderSwitchAccountPrompt()}
+      ${renderLegalViewer()}
     </div>
   `;
 }
@@ -1917,6 +1930,22 @@ function dateDivider(m, prev) {
   return `<div class="message-date-divider" role="separator" data-key="day-${key}"><span>${escapeHtml(label)}</span></div>`;
 }
 
+// Time since the call started, as hh:mm:ss (kept ticking by updateCallTimers)
+function formatCallElapsed(startedAt) {
+  if (!startedAt) return "00:00:00";
+  const total = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`;
+}
+function updateCallTimers() {
+  const startedAt = store.getState().voice.callStartedAt;
+  for (const el of document.querySelectorAll("[data-call-timer]")) {
+    const text = formatCallElapsed(startedAt);
+    if (el.textContent !== text) el.textContent = text;
+  }
+}
+setInterval(updateCallTimers, 1000);
+
 function renderCallChatTools(state, ch, m) {
   const guild = state.guilds.find((g) => (g.channels || []).some((c) => c.id === ch.id)) || null;
   const mine = m.authorId === state.auth.currentUserId;
@@ -2103,6 +2132,8 @@ function renderCallStage(state, ch) {
         <header class="call-header">
           <span class="call-header-icon">${Icons.speaker}</span>
           <span class="call-header-name">${escapeHtml(ch.name)}</span>
+          <span class="call-header-divider" aria-hidden="true"></span>
+          <span class="call-timer" data-call-timer title="Tempo de call" data-testid="call-timer">${formatCallElapsed(state.voice.callStartedAt)}</span>
           <span class="call-header-count">${participants.length} na call</span>
           <div style="flex:1;"></div>
           <button class="icon-btn ${chatOpen ? "active" : ""}" data-action="toggle-call-chat" title="${chatOpen ? "Fechar chat da call" : "Abrir chat da call"}" data-testid="toggle-call-chat-btn">${Icons.chat}</button>
@@ -5360,6 +5391,8 @@ function renderSettingsOverlay(state) {
     `;
   } else if (tab === "profile") {
     panelHtml = renderProfileSettingsPanel(me);
+  } else if (tab === "privacy") {
+    panelHtml = renderPrivacySettingsPanel();
   } else {
     panelHtml = renderAccountSettingsPanel(me);
   }
@@ -5372,6 +5405,7 @@ function renderSettingsOverlay(state) {
           <button class="settings-nav-item ${tab === "account" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="account" data-testid="settings-tab-account">Minha Conta</button>
           <button class="settings-nav-item ${tab === "profile" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="profile" data-testid="settings-tab-profile">Perfil</button>
           <button class="settings-nav-item ${tab === "activity" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="activity" data-testid="settings-tab-activity">Atividade</button>
+          <button class="settings-nav-item ${tab === "privacy" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="privacy" data-testid="settings-tab-privacy">Privacidade e dados</button>
           <div class="settings-section-label">Configurações do App</div>
           <button class="settings-nav-item ${tab === "appearance" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="appearance" data-testid="settings-tab-appearance">Aparência (${AVAILABLE_THEMES.length} Temas)</button>
           <button class="settings-nav-item ${tab === "voice" ? "active" : ""}" data-action="settings-tab" data-type="user" data-tab="voice" data-testid="settings-tab-voice">Voz, Vídeo & Sons</button>
@@ -5926,6 +5960,8 @@ export function renderApp() {
       ${renderMediaViewer()}
       ${renderConfirmDialog()}
       ${renderSwitchAccountPrompt()}
+      ${renderPolicyGate(state)}
+      ${renderLegalViewer()}
     </div>
   `);
 
@@ -6218,22 +6254,49 @@ function bindFormEvents() {
   }
 
   // Register Form
+  const deleteForm = document.getElementById("delete-account-form");
+  if (deleteForm) {
+    deleteForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(deleteForm);
+      uiState.privacyBusy = true;
+      uiState.privacyFeedback = null;
+      renderApp();
+      const res = await store.deleteMyAccount({ currentPassword: fd.get("currentPassword"), confirm: fd.get("confirm") });
+      uiState.privacyBusy = false;
+      if (res.ok) {
+        uiState.settingsOverlay = null;
+        uiState.privacyFeedback = null;
+        showToast("Sua conta foi excluída.");
+      } else {
+        uiState.privacyFeedback = { scope: "delete", ok: false, msg: res.error || "Não foi possível excluir a conta." };
+      }
+      renderApp();
+    });
+  }
+
   const regForm = document.getElementById("auth-register-form");
   if (regForm) {
     regForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(regForm);
+      const err = document.getElementById("auth-error-msg");
+      if (!fd.get("adultConfirmed") || !fd.get("acceptPolicy")) {
+        if (err) err.textContent = "Para criar a conta, confirme que tem 18 anos ou mais e aceite a Política de Privacidade e os Termos de Uso.";
+        return;
+      }
       const res = await store.register({
         email: fd.get("email"),
         displayName: fd.get("displayName"),
         username: fd.get("username"),
-        password: fd.get("password")
+        password: fd.get("password"),
+        acceptPolicy: true,
+        adultConfirmed: true
       });
       if (!res.ok) {
-        const err = document.getElementById("auth-error-msg");
         if (err) err.textContent = res.error;
       } else {
-        showToast(`Conta @${res.user.username} criada no SQLite!`);
+        showToast(`Conta @${res.user.username} criada!`);
       }
     });
   }
@@ -7684,6 +7747,121 @@ function renderSwitchAccountPrompt() {
   `;
 }
 
+// ==========================================================================
+// Privacy (LGPD): documents, agreement, "Baixar meus dados", "Excluir minha conta"
+// ==========================================================================
+function renderLegalViewer() {
+  if (!uiState.legalDoc) return "";
+  const isPolicy = uiState.legalDoc === "policy";
+  return `
+    <div class="modal-backdrop legal-backdrop" data-action="close-legal-backdrop">
+      <div class="modal-card legal-reader" role="dialog" aria-label="${isPolicy ? "Política de Privacidade" : "Termos de Uso"}" data-testid="legal-reader">
+        <div class="legal-reader-head">
+          <div class="legal-reader-tabs">
+            <button type="button" class="${isPolicy ? "active" : ""}" data-action="open-legal" data-doc="policy">Política de Privacidade</button>
+            <button type="button" class="${isPolicy ? "" : "active"}" data-action="open-legal" data-doc="terms">Termos de Uso</button>
+          </div>
+          <button class="icon-btn" data-action="close-legal" aria-label="Fechar">${Icons.close}</button>
+        </div>
+        <div class="legal-reader-body">${isPolicy ? PRIVACY_POLICY_HTML : TERMS_HTML}</div>
+      </div>
+    </div>
+  `;
+}
+
+// Accounts created before the policy (or before a new version) agree once
+function renderPolicyGate(state) {
+  const me = state.users[state.auth.currentUserId];
+  if (!me || me.policyAccepted !== false) return "";
+  return `
+    <div class="modal-backdrop policy-gate" data-testid="policy-gate">
+      <div class="modal-card" style="max-width:520px;">
+        <div class="modal-header"><h2>Política de Privacidade e Termos de Uso</h2></div>
+        <div class="modal-body" style="gap:12px;">
+          <p style="color:var(--text-normal);line-height:1.55;">O Huddle agora tem uma Política de Privacidade e Termos de Uso. Eles explicam o que guardamos, por quê, por quanto tempo e como você baixa seus dados ou exclui sua conta.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary" data-action="open-legal" data-doc="policy">Ler a Política de Privacidade</button>
+            <button type="button" class="btn btn-secondary" data-action="open-legal" data-doc="terms">Ler os Termos de Uso</button>
+          </div>
+          <label class="legal-check">
+            <input type="checkbox" id="policy-gate-check" data-testid="policy-gate-check" />
+            <span>Tenho <strong>18 anos ou mais</strong> e li e aceito a Política de Privacidade e os Termos de Uso.</span>
+          </label>
+          <div class="form-error" id="policy-gate-error"></div>
+        </div>
+        <div class="modal-footer" style="display:flex;justify-content:space-between;gap:8px;">
+          <button type="button" class="btn btn-secondary" data-action="logout">Sair da conta</button>
+          <button type="button" class="btn btn-primary" data-action="accept-policy" data-testid="policy-gate-accept">Aceitar e continuar</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderPrivacySettingsPanel() {
+  const fb = (scope) => {
+    const f = uiState.privacyFeedback;
+    return f && f.scope === scope ? `<div class="form-hint" style="color:${f.ok ? "var(--status-green)" : "var(--status-red)"};margin-top:8px;">${escapeHtml(f.msg)}</div>` : "";
+  };
+  const hideIp = Voice.relayOnly;
+  return `
+    <h2 class="settings-title">Privacidade e dados</h2>
+    <div class="privacy-panel" data-testid="privacy-panel">
+      <section class="privacy-card">
+        <h3>Documentos</h3>
+        <p>O que o Huddle guarda, por quê, por quanto tempo, com quem compartilha e quais são os seus direitos (LGPD).</p>
+        <div class="privacy-actions">
+          <button type="button" class="btn btn-secondary" data-action="open-legal" data-doc="policy">Política de Privacidade</button>
+          <button type="button" class="btn btn-secondary" data-action="open-legal" data-doc="terms">Termos de Uso</button>
+        </div>
+        <p class="privacy-note">Contato sobre seus dados: ${PRIVACY_CONTACT ? `<strong>${escapeHtml(PRIVACY_CONTACT)}</strong>` : "a definir"}</p>
+      </section>
+
+      <section class="privacy-card">
+        <h3>Baixar meus dados</h3>
+        <p>Um arquivo com tudo o que o Huddle guarda sobre você: conta, perfil, mensagens, amizades, servidores e sessões. A senha não vai junto.</p>
+        <div class="privacy-actions">
+          <button type="button" class="btn btn-primary" data-action="export-my-data" data-testid="export-my-data" ${uiState.privacyBusy ? "disabled" : ""}>Baixar meus dados</button>
+        </div>
+        ${fb("export")}
+      </section>
+
+      <section class="privacy-card">
+        <div class="setting-row" style="padding:0;">
+          <div>
+            <h3>Ocultar meu IP nas chamadas</h3>
+            <p>Normalmente a voz vai direto entre os participantes, e eles conseguem ver o IP da sua conexão. Ligado, ela passa pelo servidor do Huddle e ninguém na chamada vê seu IP (pode aumentar um pouco o atraso).</p>
+          </div>
+          ${renderToggle({ on: hideIp, action: "toggle-hide-ip", testid: "toggle-hide-ip", label: "Ocultar meu IP nas chamadas" })}
+        </div>
+      </section>
+
+      <section class="privacy-card danger">
+        <h3>Excluir minha conta</h3>
+        <p>Apaga sua conta, suas mensagens, seus arquivos, amizades e conversas diretas. Servidores que você criou passam para outro membro (ou são apagados, se você estiver sozinho neles). <strong>Não dá para desfazer.</strong> Se quiser, baixe seus dados antes.</p>
+        <form id="delete-account-form" class="privacy-delete-form">
+          <input class="form-input" type="password" name="currentPassword" placeholder="Sua senha" autocomplete="current-password" data-testid="delete-account-password" />
+          <input class="form-input" type="text" name="confirm" placeholder='Digite EXCLUIR' autocomplete="off" data-testid="delete-account-confirm" />
+          <button type="submit" class="btn btn-danger" data-testid="delete-account-btn" ${uiState.privacyBusy ? "disabled" : ""}>Excluir minha conta</button>
+        </form>
+        ${fb("delete")}
+      </section>
+    </div>
+  `;
+}
+
+function downloadJsonFile(fileName, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 function renderConfirmDialog() {
   const d = uiState.confirmDialog;
   if (!d) return "";
@@ -8889,6 +9067,52 @@ async function handleGlobalClick(e) {
       break;
     case "set-theme":
       await store.updateSetting("theme", btn.getAttribute("data-theme"));
+      break;
+    case "open-legal":
+      e.stopPropagation();
+      uiState.legalDoc = btn.getAttribute("data-doc") === "terms" ? "terms" : "policy";
+      renderApp();
+      break;
+    case "close-legal":
+      uiState.legalDoc = null;
+      renderApp();
+      break;
+    case "close-legal-backdrop":
+      if (e.target === btn) {
+        uiState.legalDoc = null;
+        renderApp();
+      }
+      break;
+    case "accept-policy": {
+      if (!document.getElementById("policy-gate-check")?.checked) {
+        const err = document.getElementById("policy-gate-error");
+        if (err) err.textContent = "Marque a caixa para confirmar.";
+        break;
+      }
+      const res = await store.acceptPrivacyPolicy();
+      if (!res.ok) showToast(res.error || "Não foi possível salvar. Tente de novo.");
+      break;
+    }
+    case "export-my-data": {
+      uiState.privacyBusy = true;
+      uiState.privacyFeedback = null;
+      renderApp();
+      const res = await store.exportMyData();
+      uiState.privacyBusy = false;
+      if (res.ok) {
+        const me = store.getCurrentUser();
+        downloadJsonFile(`huddle-meus-dados-${me?.username || "conta"}-${new Date().toISOString().slice(0, 10)}.json`, res.data);
+        uiState.privacyFeedback = { scope: "export", ok: true, msg: "Pronto! Escolha onde salvar o arquivo." };
+      } else {
+        uiState.privacyFeedback = { scope: "export", ok: false, msg: res.error || "Não foi possível gerar o arquivo." };
+      }
+      renderApp();
+      break;
+    }
+    case "toggle-hide-ip":
+      Voice.setRelayOnly(!Voice.relayOnly);
+      showToast(Voice.relayOnly ? "Seu IP fica oculto nas chamadas." : "Chamadas voltam a ir direto entre os participantes.");
+      renderApp();
       break;
     case "set-kamui-lines":
       setKamuiLines(btn.getAttribute("data-value"));

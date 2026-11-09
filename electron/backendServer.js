@@ -4,6 +4,7 @@ const http = require("http");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
+const { loadDataKey, createSealer } = require("./dataCrypto");
 const { DatabaseSync } = require("node:sqlite");
 const { searchGifs, prefetchTrendingGifs, GIF_CATEGORIES } = require("./gifLibrary");
 const { getGameArt } = require("./gameCatalog");
@@ -93,7 +94,14 @@ const ACTOR_PARAM_KEYS = ["actorId", "userId", "currentUserId", "fromUserId", "a
 
 // With requireVerifiedEmail on, an account whose e-mail is not confirmed can
 // only reach these actions (everything else answers EMAIL_NOT_VERIFIED)
+// Privacy policy / terms version people agree to (.lgpd/policies). A new
+// material version makes everyone agree again before using the app.
+const PRIVACY_POLICY_VERSION = "1.0";
+
 const UNVERIFIED_ALLOWED_ACTIONS = new Set([
+  "acceptPrivacyPolicy",
+  "exportMyData",
+  "deleteMyAccount",
   "getAccountSecurity",
   "requestEmailVerification",
   "REQUEST_EMAIL_VERIFICATION",
@@ -375,6 +383,8 @@ class DiscordBackendServer {
     const dataDir = options.dataDir || options.userDataDir;
     this.dataDir = dataDir;
     this.uploadsDir = path.join(dataDir, "uploads");
+    // Message text, replies, polls and attachment details are stored encrypted (electron/dataCrypto.js)
+    this.sealer = createSealer(loadDataKey(dataDir));
     fs.mkdirSync(this.uploadsDir, { recursive: true });
     this.eventTickets = new Map(); // ticket -> { userId, expiresAt }
     this.rateCounters = new Map(); // "userId|bucket" -> { start, count }
@@ -399,6 +409,8 @@ class DiscordBackendServer {
     this.port = 0;
 
     this.initDatabase();
+    // After every column exists: messages from before encryption are encrypted once
+    this.encryptLegacyMessages();
   }
 
   initDatabase() {
@@ -581,6 +593,21 @@ class DiscordBackendServer {
     addCol("guilds", "banner_url", "TEXT");
     // Zoom/position of the server icon and banner ({ icon, banner }, see guildFraming)
     addCol("guilds", "framing_json", "TEXT NOT NULL DEFAULT '{}'");
+    // Which privacy policy/terms version the person agreed to, when, and the
+    // "I am 18 or older" confirmation (the app is for adults: ECA Digital)
+    addCol("users", "policy_version_accepted", "TEXT DEFAULT NULL");
+    addCol("users", "policy_accepted_at", "INTEGER DEFAULT NULL");
+    addCol("users", "adult_confirmed", "INTEGER NOT NULL DEFAULT 0");
+    // Record of privacy requests (export, account deletion, agreement). The
+    // person is identified by a hash so the record survives the deletion
+    // without keeping who it was (proof of compliance, LGPD Art. 37)
+    this.db.exec(`CREATE TABLE IF NOT EXISTS privacy_log (
+      id TEXT PRIMARY KEY,
+      subject_hash TEXT NOT NULL,
+      event TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`);
     // Per-server nickname ("Editar perfil por servidor") and whether members of
     // that server who are not friends may open a DM ("Config. de privacidade")
     addCol("guild_members", "nickname", "TEXT NOT NULL DEFAULT ''");
@@ -722,6 +749,10 @@ class DiscordBackendServer {
       this.db
         .prepare(`INSERT OR IGNORE INTO user_preferences (user_id, updated_at) VALUES ('u_davis', ?)`)
         .run(now);
+      // The demo account (tests, first run of a local server) starts with the policy agreed
+      this.db
+        .prepare(`UPDATE users SET policy_version_accepted = ?, policy_accepted_at = ?, adult_confirmed = 1 WHERE id = 'u_davis'`)
+        .run(PRIVACY_POLICY_VERSION, now);
 
       this.createGuildInternal("u_davis", {
         id: "g_rea",
@@ -993,7 +1024,196 @@ class DiscordBackendServer {
       profileBorderEnabled: row.profile_border_enabled === undefined ? true : Boolean(row.profile_border_enabled),
       profileBorderColor: row.profile_border_color || "#3f4147",
       callTileColor: row.call_tile_color || "",
+      // Agreed to the current privacy policy/terms and confirmed being an adult
+      policyAccepted: row.policy_version_accepted === PRIVACY_POLICY_VERSION && Boolean(row.adult_confirmed),
+      policyVersion: PRIVACY_POLICY_VERSION,
       isBot: false
+    };
+  }
+
+  // Existing messages written before encryption: encrypted once, in place
+  encryptLegacyMessages() {
+    const rows = this.db
+      .prepare(
+        `SELECT id, content, attachment_json, replies_json, poll_json FROM messages
+         WHERE content NOT LIKE 'enc1:%' OR (attachment_json IS NOT NULL AND attachment_json NOT LIKE 'enc1:%')
+            OR replies_json NOT LIKE 'enc1:%' OR (poll_json IS NOT NULL AND poll_json NOT LIKE 'enc1:%')`
+      )
+      .all();
+    if (!rows.length) return;
+    const update = this.db.prepare(`UPDATE messages SET content = ?, attachment_json = ?, replies_json = ?, poll_json = ? WHERE id = ?`);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const r of rows) {
+        update.run(this.sealer.seal(r.content), this.sealer.seal(r.attachment_json), this.sealer.seal(r.replies_json), this.sealer.seal(r.poll_json), r.id);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  logPrivacyEvent(userId, event, detail = "") {
+    try {
+      this.db
+        .prepare(`INSERT INTO privacy_log (id, subject_hash, event, detail, created_at) VALUES (?, ?, ?, ?, ?)`)
+        .run("pl_" + crypto.randomBytes(8).toString("hex"), crypto.createHash("sha256").update(String(userId)).digest("hex"), event, String(detail).slice(0, 300), Date.now());
+    } catch (_) {}
+  }
+
+  deleteAccountInternal(userId) {
+    const db = this.db;
+    const open = (v) => this.sealer.open(v);
+    // Files this person uploaded: their avatar/banner and their message attachments
+    const me = db.prepare(`SELECT avatar_url, banner_url FROM users WHERE id = ?`).get(userId) || {};
+    const candidateFiles = new Set();
+    const addFile = (u) => {
+      const m = /\/uploads\/([^?#]+)/.exec(String(u || ""));
+      if (m) candidateFiles.add(path.basename(m[1]));
+    };
+    addFile(me.avatar_url);
+    addFile(me.banner_url);
+    const myMessages = db.prepare(`SELECT id, attachment_json FROM messages WHERE author_id = ?`).all(userId);
+    for (const m of myMessages) if (m.attachment_json) addFile(JSON.parse(open(m.attachment_json)).url);
+
+    // Servers they own: to the member with the highest role (else the oldest),
+    // or deleted when nobody else is in them
+    const owned = db.prepare(`SELECT * FROM guilds WHERE owner_id = ?`).all(userId);
+    let transferred = 0;
+    const dmIds = db.prepare(`SELECT id FROM dm_channels WHERE user1_id = ? OR user2_id = ?`).all(userId, userId).map((r) => r.id);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const g of owned) {
+        const members = db.prepare(`SELECT user_id, roles_json, joined_at FROM guild_members WHERE guild_id = ? AND user_id != ?`).all(g.id, userId);
+        if (members.length) {
+          const rolePos = new Map(db.prepare(`SELECT id, position FROM guild_roles WHERE guild_id = ?`).all(g.id).map((r) => [r.id, Number(r.position) || 0]));
+          const score = (m) => Math.max(-1, ...JSON.parse(m.roles_json || "[]").map((r) => rolePos.get(r) ?? -1));
+          members.sort((a, b) => score(b) - score(a) || Number(a.joined_at) - Number(b.joined_at));
+          db.prepare(`UPDATE guilds SET owner_id = ? WHERE id = ?`).run(members[0].user_id, g.id);
+          transferred++;
+        } else {
+          const channelIds = db.prepare(`SELECT id FROM channels WHERE guild_id = ?`).all(g.id).map((r) => r.id);
+          for (const chId of channelIds) db.prepare(`DELETE FROM messages WHERE channel_id = ?`).run(chId);
+          db.prepare(`DELETE FROM guilds WHERE id = ?`).run(g.id);
+        }
+      }
+      // Direct conversations with this person go for both sides (the other person's
+      // half too: the conversation no longer exists)
+      for (const dmId of dmIds) db.prepare(`DELETE FROM messages WHERE channel_id = ?`).run(dmId);
+      // Their thread replies inside other people's messages
+      for (const m of db.prepare(`SELECT id, replies_json FROM messages WHERE replies_json LIKE 'enc1:%' OR replies_json LIKE '%"authorId"%'`).all()) {
+        const replies = JSON.parse(open(m.replies_json) || "[]");
+        const kept = replies.filter((r) => r.authorId !== userId);
+        if (kept.length !== replies.length) db.prepare(`UPDATE messages SET replies_json = ? WHERE id = ?`).run(this.sealer.seal(JSON.stringify(kept)), m.id);
+      }
+      // Everything else tied to the account goes with it (foreign keys ON DELETE CASCADE):
+      // messages, sessions, friendships, notes, memberships, activities, codes, preferences
+      db.prepare(`DELETE FROM users WHERE id = ?`).run(userId);
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      return { ok: false, error: "Não foi possível excluir a conta agora. Tente de novo." };
+    }
+
+    // Uploaded files nobody else uses any more
+    let files = 0;
+    const stillUsed = (name) => {
+      const like = `%${name}%`;
+      if (db.prepare(`SELECT 1 FROM users WHERE avatar_url LIKE ? OR banner_url LIKE ? LIMIT 1`).get(like, like)) return true;
+      if (db.prepare(`SELECT 1 FROM guilds WHERE icon_url LIKE ? OR banner_url LIKE ? LIMIT 1`).get(like, like)) return true;
+      for (const m of db.prepare(`SELECT attachment_json FROM messages WHERE attachment_json IS NOT NULL`).all()) {
+        if (String(open(m.attachment_json)).includes(name)) return true;
+      }
+      return false;
+    };
+    for (const name of candidateFiles) {
+      if (stillUsed(name)) continue;
+      try {
+        fs.unlinkSync(path.join(this.uploadsDir, name));
+        files++;
+      } catch (_) {}
+    }
+
+    // Out of calls and screen shares, and everyone's app updated
+    for (const [chId, room] of this.voiceRooms.entries()) {
+      if (room.has(userId)) {
+        room.delete(userId);
+        this.stopUserScreenShare(chId, userId);
+        this.broadcastEvent("RTC_ROOM_UPDATED", { channelId: chId, participants: Array.from(room.values()) });
+      }
+    }
+    for (const g of owned) this.broadcastEvent("GUILD_UPDATED", { guildId: g.id });
+    this.broadcastEvent("USER_DELETED", { userId });
+    return { ok: true, messages: myMessages.length, files, transferred };
+  }
+
+  // Everything the app keeps about one person, readable (LGPD Art. 18, II and V)
+  buildPersonalDataExport(userId) {
+    const db = this.db;
+    const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
+    if (!user) return null;
+    const { password_hash, ...account } = user;
+    const open = (v) => this.sealer.open(v);
+    const channelName = new Map(db.prepare(`SELECT id, name FROM channels`).all().map((c) => [c.id, c.name]));
+    const messages = db
+      .prepare(`SELECT * FROM messages WHERE author_id = ? ORDER BY created_at ASC`)
+      .all(userId)
+      .map((m) => ({
+        id: m.id,
+        channel: channelName.get(m.channel_id) || m.channel_id,
+        sentAt: new Date(Number(m.created_at) || 0).toISOString(),
+        text: open(m.content),
+        attachment: m.attachment_json ? JSON.parse(open(m.attachment_json)) : null,
+        edited: Boolean(m.edited),
+        pinned: Boolean(m.pinned)
+      }));
+    const threadReplies = [];
+    for (const m of db.prepare(`SELECT channel_id, replies_json FROM messages WHERE replies_json IS NOT NULL`).all()) {
+      for (const r of JSON.parse(open(m.replies_json) || "[]")) {
+        if (r.authorId === userId) threadReplies.push({ channel: channelName.get(m.channel_id) || m.channel_id, text: r.content, at: r.timestamp });
+      }
+    }
+    const guilds = db
+      .prepare(
+        `SELECT g.id, g.name, g.owner_id, gm.roles_json, gm.nickname, gm.joined_at FROM guild_members gm JOIN guilds g ON g.id = gm.guild_id WHERE gm.user_id = ?`
+      )
+      .all(userId)
+      .map((g) => ({ id: g.id, name: g.name, owner: g.owner_id === userId, nickname: g.nickname || "", roles: JSON.parse(g.roles_json || "[]"), joinedAt: new Date(Number(g.joined_at) || 0).toISOString() }));
+    const username = (id) => db.prepare(`SELECT username FROM users WHERE id = ?`).get(id)?.username || id;
+    const friendships = db
+      .prepare(`SELECT * FROM friendships WHERE requester_id = ? OR addressee_id = ?`)
+      .all(userId, userId)
+      .map((f) => ({ with: username(f.requester_id === userId ? f.addressee_id : f.requester_id), status: f.status, sentByYou: f.requester_id === userId }));
+    const pick = (sql) => {
+      try {
+        return db.prepare(sql).all(userId);
+      } catch (_) {
+        return [];
+      }
+    };
+    return {
+      exportedAt: new Date().toISOString(),
+      about: "Todos os dados que o Huddle guarda sobre você (LGPD, Art. 18, II e V). A senha não aparece: ela é guardada só como um código irreversível.",
+      account,
+      preferences: pick(`SELECT * FROM user_preferences WHERE user_id = ?`)[0] || null,
+      notesYouWrote: pick(`SELECT target_id, note FROM user_notes WHERE owner_id = ?`).map((n) => ({ about: username(n.target_id), note: n.note })),
+      friendships,
+      servers: guilds,
+      directConversations: db.prepare(`SELECT COUNT(*) AS n FROM dm_channels WHERE user1_id = ? OR user2_id = ?`).get(userId, userId).n,
+      messages,
+      threadReplies,
+      activities: pick(`SELECT * FROM user_activities WHERE user_id = ?`),
+      sessions: pick(`SELECT created_at, last_seen_at, expires_at, revoked FROM sessions WHERE user_id = ?`).map((s) => ({
+        createdAt: new Date(s.created_at).toISOString(),
+        lastSeenAt: new Date(s.last_seen_at).toISOString(),
+        expiresAt: new Date(s.expires_at).toISOString(),
+        signedOut: Boolean(s.revoked)
+      })),
+      privacyRequests: db
+        .prepare(`SELECT event, detail, created_at FROM privacy_log WHERE subject_hash = ? ORDER BY created_at`)
+        .all(crypto.createHash("sha256").update(String(userId)).digest("hex"))
+        .map((e) => ({ event: e.event, detail: e.detail, at: new Date(e.created_at).toISOString() }))
     };
   }
 
@@ -1467,7 +1687,8 @@ class DiscordBackendServer {
   serializeMessageRow(m, viewerId = null) {
     if (!m) return null;
     const base = this.getPublicBaseUrl();
-    let attachment = m.attachment_json ? JSON.parse(m.attachment_json) : null;
+    const open = (v) => this.sealer.open(v);
+    let attachment = m.attachment_json ? JSON.parse(open(m.attachment_json)) : null;
     if (attachment && attachment.url && attachment.url.startsWith("/uploads/")) {
       const signed = `${base}${this.signUploadPath(attachment.url)}`;
       attachment = { ...attachment, url: signed, dataUrl: signed };
@@ -1478,7 +1699,7 @@ class DiscordBackendServer {
       authorId: m.author_id,
       timestamp: m.timestamp_label,
       createdAt: Number(m.created_at) || null,
-      content: m.content,
+      content: open(m.content),
       replyToId: m.reply_to_id,
       attachment,
       pinned: Boolean(m.pinned),
@@ -1488,8 +1709,8 @@ class DiscordBackendServer {
           ? { emoji: r.emoji, count: r.users.length, users: r.users, me: viewerId ? r.users.includes(viewerId) : false }
           : r
       ),
-      replies: JSON.parse(m.replies_json || "[]"),
-      poll: m.poll_json ? JSON.parse(m.poll_json) : null
+      replies: JSON.parse(open(m.replies_json) || "[]"),
+      poll: m.poll_json ? JSON.parse(open(m.poll_json)) : null
     };
   }
 
@@ -1540,9 +1761,15 @@ class DiscordBackendServer {
   // STUN for direct connections, plus our TURN relay (short-lived credentials,
   // TURN REST API scheme) when config.turn is set
   getIceServers(userId) {
-    const servers = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }];
     const turn = this.config.turn;
-    if (turn && turn.secret && Array.isArray(turn.urls) && turn.urls.length) {
+    const hasTurn = Boolean(turn && turn.secret && Array.isArray(turn.urls) && turn.urls.length);
+    // STUN from our own relay when there is one: a public STUN (Google's) would
+    // learn the IP of everyone who joins a call
+    const ownStun = hasTurn
+      ? [...new Set(turn.urls.filter((u) => /^turn:/i.test(u)).map((u) => u.replace(/^turn:/i, "stun:").split("?")[0]))]
+      : [];
+    const servers = [{ urls: ownStun.length ? ownStun : ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }];
+    if (hasTurn) {
       const username = `${Math.floor(Date.now() / 1000) + TURN_CREDENTIAL_TTL_S}:${userId}`;
       const credential = crypto.createHmac("sha1", turn.secret).update(username).digest("base64");
       servers.push({ urls: turn.urls, username, credential });
@@ -1910,6 +2137,11 @@ class DiscordBackendServer {
 
       case "AUTH_REGISTER":
       case "register": {
+        // Agreeing to the privacy policy/terms and confirming 18+ (the app is
+        // not meant for minors: LGPD Art. 14, ECA Digital) come before an account
+        if (params.acceptPolicy !== true || params.adultConfirmed !== true) {
+          return { ok: false, error: "Para criar a conta, confirme que tem 18 anos ou mais e que leu e aceita a Política de Privacidade e os Termos de Uso." };
+        }
         const email = String(params.email || "").trim().toLowerCase();
         const displayName = String(params.displayName || params.username || "").trim();
         const password = String(params.password || "");
@@ -1958,6 +2190,10 @@ class DiscordBackendServer {
         this.db
           .prepare(`INSERT OR IGNORE INTO user_preferences (user_id, updated_at) VALUES (?, ?)`)
           .run(id, now);
+        this.db
+          .prepare(`UPDATE users SET policy_version_accepted = ?, policy_accepted_at = ?, adult_confirmed = 1 WHERE id = ?`)
+          .run(PRIVACY_POLICY_VERSION, now, id);
+        this.logPrivacyEvent(id, "POLICY_ACCEPTED", `v${PRIVACY_POLICY_VERSION} at sign-up`);
 
         // New accounts start with no servers: they join through invites
 
@@ -2741,7 +2977,17 @@ class DiscordBackendServer {
               pinned, edited, reactions_json, replies_json, created_at, timestamp_label, poll_json
             ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, '[]', '[]', ?, ?, ?)`
           )
-          .run(msgId, channelId, actorId, text, replyToId || null, storedAtt, now, tsLabel, poll ? JSON.stringify(poll) : null);
+          .run(
+            msgId,
+            channelId,
+            actorId,
+            this.sealer.seal(text),
+            replyToId || null,
+            this.sealer.seal(storedAtt),
+            now,
+            tsLabel,
+            poll ? this.sealer.seal(JSON.stringify(poll)) : null
+          );
 
         const savedRow = this.db.prepare(`SELECT * FROM messages WHERE id = ?`).get(msgId);
         const messageObj = this.serializeMessageRow(savedRow, actorId);
@@ -2766,12 +3012,12 @@ class DiscordBackendServer {
         if (!this.channelAudience(msg.channel_id).includes(actorId)) {
           return { ok: false, status: 403, error: "Você não tem acesso a este canal." };
         }
-        const poll = JSON.parse(msg.poll_json);
+        const poll = JSON.parse(this.sealer.open(msg.poll_json));
         if (!poll.options.some((o) => o.id === params.optionId)) return { ok: false, error: "Opção inválida." };
         const already = (poll.votes[params.optionId] || []).includes(actorId);
         for (const id of Object.keys(poll.votes)) poll.votes[id] = poll.votes[id].filter((u) => u !== actorId);
         if (!already) poll.votes[params.optionId] = [...(poll.votes[params.optionId] || []), actorId];
-        this.db.prepare(`UPDATE messages SET poll_json = ? WHERE id = ?`).run(JSON.stringify(poll), msg.id);
+        this.db.prepare(`UPDATE messages SET poll_json = ? WHERE id = ?`).run(this.sealer.seal(JSON.stringify(poll)), msg.id);
         const updated = this.db.prepare(`SELECT * FROM messages WHERE id = ?`).get(msg.id);
         this.sendEventToUsers(this.channelAudience(msg.channel_id), "MESSAGE_UPDATED", {
           channelId: msg.channel_id,
@@ -2790,7 +3036,7 @@ class DiscordBackendServer {
         if (msg.author_id !== actorId) return { ok: false, status: 403, error: "Você só pode editar suas próprias mensagens." };
         const clean = String(newContent || "").trim();
         if (!clean) return { ok: false, error: "O conteúdo não pode ficar vazio." };
-        this.db.prepare(`UPDATE messages SET content = ?, edited = 1 WHERE id = ?`).run(clean, messageId);
+        this.db.prepare(`UPDATE messages SET content = ?, edited = 1 WHERE id = ?`).run(this.sealer.seal(clean), messageId);
         const updated = this.db.prepare(`SELECT * FROM messages WHERE id = ?`).get(messageId);
         this.sendEventToUsers(this.channelAudience(msg.channel_id), "MESSAGE_UPDATED", {
           channelId: msg.channel_id,
@@ -2894,14 +3140,14 @@ class DiscordBackendServer {
         if (!clean) return { ok: false, error: "A resposta não pode ficar vazia." };
         const deniedThread = this.channelPermissionError(actorId, msg.channel_id, "SEND_MESSAGES_IN_THREADS", "Você não tem permissão para responder em tópicos aqui.");
         if (deniedThread) return deniedThread;
-        const replies = JSON.parse(msg.replies_json || "[]");
+        const replies = JSON.parse(this.sealer.open(msg.replies_json) || "[]");
         replies.push({
           id: "th_" + crypto.randomBytes(5).toString("hex"),
           authorId: actorId,
           timestamp: this.formatTimeLabel(),
           content: clean
         });
-        this.db.prepare(`UPDATE messages SET replies_json = ? WHERE id = ?`).run(JSON.stringify(replies), parentMessageId);
+        this.db.prepare(`UPDATE messages SET replies_json = ? WHERE id = ?`).run(this.sealer.seal(JSON.stringify(replies)), parentMessageId);
         const updated = this.db.prepare(`SELECT * FROM messages WHERE id = ?`).get(parentMessageId);
         this.sendEventToUsers(this.channelAudience(msg.channel_id), "MESSAGE_UPDATED", {
           channelId: msg.channel_id,
@@ -3102,6 +3348,47 @@ class DiscordBackendServer {
           .run("al_" + crypto.randomBytes(6).toString("hex"), guildId, actorId, `banned @${target?.username || targetUserId}`, this.formatTimeLabel(now), now);
         this.broadcastEvent("GUILD_MEMBER_REMOVED", { guildId, userId: targetUserId, banned: true });
         return { ok: true };
+      }
+
+      // Existing accounts agree to the current policy/terms (shown once per version)
+      case "acceptPrivacyPolicy": {
+        const actorId = this.resolveUserId(params.actorId || params.userId);
+        if (!actorId) return { ok: false, status: 401, error: "Autenticação necessária." };
+        if (params.adultConfirmed !== true) return { ok: false, error: "Confirme que você tem 18 anos ou mais." };
+        this.db
+          .prepare(`UPDATE users SET policy_version_accepted = ?, policy_accepted_at = ?, adult_confirmed = 1 WHERE id = ?`)
+          .run(PRIVACY_POLICY_VERSION, Date.now(), actorId);
+        this.logPrivacyEvent(actorId, "POLICY_ACCEPTED", `v${PRIVACY_POLICY_VERSION}`);
+        return { ok: true, user: this.serializeUser(this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId)) };
+      }
+
+      // "Baixar meus dados" (LGPD Art. 18, II and V): everything kept about the person, as JSON
+      case "exportMyData": {
+        const actorId = this.resolveUserId(params.actorId || params.userId);
+        if (!actorId) return { ok: false, status: 401, error: "Autenticação necessária." };
+        const data = this.buildPersonalDataExport(actorId);
+        if (!data) return { ok: false, status: 404, error: "Conta não encontrada." };
+        this.logPrivacyEvent(actorId, "DATA_EXPORTED", `${data.messages.length} mensagens`);
+        return { ok: true, data };
+      }
+
+      // "Excluir minha conta" (LGPD Art. 18, VI): asks the password again; the
+      // person's messages, files, friendships and sessions are deleted. Servers
+      // they own with other members go to another member instead of vanishing.
+      case "deleteMyAccount": {
+        const actorId = this.resolveUserId(params.actorId || params.userId);
+        if (!actorId) return { ok: false, status: 401, error: "Autenticação necessária." };
+        const me = this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId);
+        if (!me) return { ok: false, status: 404, error: "Conta não encontrada." };
+        const pwError = this.requireCurrentPassword(me, params.currentPassword);
+        if (pwError) return { ok: false, status: 403, error: pwError };
+        if (String(params.confirm || "").trim().toUpperCase() !== "EXCLUIR") {
+          return { ok: false, error: 'Digite EXCLUIR para confirmar.' };
+        }
+        const result = this.deleteAccountInternal(actorId);
+        if (!result.ok) return result;
+        this.logPrivacyEvent(actorId, "ACCOUNT_DELETED", `${result.messages} mensagens, ${result.files} arquivos, ${result.transferred} servidores transferidos`);
+        return { ok: true, ...result };
       }
 
       case "deleteGuild": {

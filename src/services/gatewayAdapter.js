@@ -1128,8 +1128,30 @@ class VoiceMesh {
     }
   }
 
+  // "Ocultar meu IP nas chamadas": only our relay server's address goes to the
+  // other people (a little more delay); saved on this PC
+  get relayOnly() {
+    try {
+      return localStorage.getItem("huddle.hideIp") === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  setRelayOnly(on) {
+    try {
+      localStorage.setItem("huddle.hideIp", on ? "1" : "0");
+    } catch (_) {}
+    for (const [userId, peer] of this.peers) {
+      try {
+        peer.pc.setConfiguration({ ...peer.pc.getConfiguration(), iceTransportPolicy: on ? "relay" : "all" });
+      } catch (_) {}
+      if (peer.initiator) this.restartIce(userId);
+    }
+  }
+
   createPeer(userId, initiator) {
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers, bundlePolicy: "max-bundle" });
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers, bundlePolicy: "max-bundle", iceTransportPolicy: this.relayOnly ? "relay" : "all" });
     // The answerer must not add its own transceivers: the offer creates them,
     // and extra, unmatched ones would leave our tracks unsent
     if (initiator) {

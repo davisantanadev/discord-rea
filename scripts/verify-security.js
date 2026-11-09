@@ -43,6 +43,8 @@ function request(port, method, urlPath, { body, headers = {}, readAll = true } =
 }
 
 async function rpc(port, action, params = {}, token = null) {
+  // Sign-ups agree to the policy and confirm 18+ unless a check says otherwise
+  if (action === "register" && !("acceptPolicy" in params)) params = { acceptPolicy: true, adultConfirmed: true, ...params };
   const res = await request(port, "POST", "/api/rpc", { body: { action, params }, headers: token ? { Authorization: `Bearer ${token}` } : {} });
   try {
     return { status: res.status, ...JSON.parse(res.body) };
@@ -131,7 +133,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   const dm = await rpc(port, "openOrCreateDm", { targetUserId: reg2.user.id }, token);
   const sent = await rpc(port, "sendMessage", { channelId: dm.dmId, content: "", attachment: { name: "foto.png", size: PNG.length, isImage: true, mimeType: "image/png", url: up.url } }, token);
   const row = server.db.prepare(`SELECT attachment_json FROM messages WHERE channel_id = ?`).get(dm.dmId);
-  const storedUrl = row ? JSON.parse(row.attachment_json).url : "";
+  const storedUrl = row ? JSON.parse(server.sealer.open(row.attachment_json)).url : "";
   check("Anexo é guardado sem assinatura nem endereço do servidor", sent.ok && storedUrl === `/uploads/${name}`, storedUrl);
 
   // ---- Rate limits and body size --------------------------------------------
@@ -239,6 +241,46 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   await rpc(port, "assignMemberRole", { guildId, targetUserId: regPeer.user.id, roleId: adminRole.id }, tokenAuthor);
   const adminDeleteSrv = await rpc(port, "deleteMessage", { channelId: guildChannelId, messageId: srvMsgId }, tokenPeer);
   check("Membro com cargo Admin consegue excluir mensagem de outra pessoa no servidor", adminDeleteSrv.ok);
+
+  // ---- Privacy (LGPD) -----------------------------------------------------------
+  const noConsent = await rpc(port, "register", { email: "nc@example.test", username: "semaceite", displayName: "Sem", password: "tatu88preto", acceptPolicy: false, adultConfirmed: true });
+  check("Conta não é criada sem aceitar a política", !noConsent.ok);
+  const noAdult = await rpc(port, "register", { email: "na@example.test", username: "menor", displayName: "Menor", password: "tatu88preto", acceptPolicy: true, adultConfirmed: false });
+  check("Conta não é criada sem confirmar 18+", !noAdult.ok);
+  check("Conta nova sai com a política aceita", regAuthor.user && regAuthor.user.policyAccepted === true);
+
+  const secret = "segredo-que-nao-pode-vazar-" + crypto.randomBytes(4).toString("hex");
+  const sentSecret = await rpc(port, "sendMessage", { channelId: guildChannelId, content: secret }, tokenAuthor);
+  const dbFile = fs.readdirSync(server.dataDir).find((f) => f.endsWith(".sqlite"));
+  const flushed = server.db.prepare(`SELECT content FROM messages WHERE id = ?`).get(sentSecret.message?.id || "");
+  const onDisk = fs.readFileSync(path.join(server.dataDir, dbFile)).toString("latin1") + (fs.existsSync(path.join(server.dataDir, dbFile + "-wal")) ? fs.readFileSync(path.join(server.dataDir, dbFile + "-wal")).toString("latin1") : "");
+  check("Texto da mensagem fica criptografado no banco", sentSecret.ok && String(flushed?.content).startsWith("enc1:") && !onDisk.includes(secret));
+  const seen = JSON.stringify(await rpc(port, "getStateSnapshot", {}, tokenPeer)).includes(secret);
+  check("Quem pode ler recebe o texto normal", seen);
+
+  const exportAnon = await rpc(port, "exportMyData", {}, null);
+  check("Exportar dados exige login", !exportAnon.ok && exportAnon.status === 401);
+  const exported = await rpc(port, "exportMyData", {}, tokenAuthor);
+  check(
+    "Exportação traz as mensagens da pessoa e nunca a senha",
+    exported.ok && exported.data.messages.some((m) => m.text === secret) && !JSON.stringify(exported.data).includes("password_hash") && !JSON.stringify(exported.data).includes("scrypt$")
+  );
+
+  const delNoPw = await rpc(port, "deleteMyAccount", { confirm: "EXCLUIR" }, tokenAuthor);
+  check("Excluir conta exige a senha", !delNoPw.ok);
+  const delNoWord = await rpc(port, "deleteMyAccount", { currentPassword: "falcao99dourado", confirm: "" }, tokenAuthor);
+  check("Excluir conta exige digitar EXCLUIR", !delNoWord.ok);
+  const delOk = await rpc(port, "deleteMyAccount", { currentPassword: "falcao99dourado", confirm: "excluir" }, tokenAuthor);
+  const db = server.db;
+  const gone = !db.prepare(`SELECT 1 FROM users WHERE id = ?`).get(regAuthor.user.id) && !db.prepare(`SELECT 1 FROM messages WHERE author_id = ?`).get(regAuthor.user.id);
+  const guildAfter = db.prepare(`SELECT owner_id FROM guilds WHERE id = ?`).get(guildId);
+  check("Conta excluída leva mensagens e sessões junto", delOk.ok && gone, delOk.error || "");
+  check("Servidor da pessoa passa para outro membro (não some)", guildAfter && guildAfter.owner_id === regPeer.user.id);
+  const afterDelete = await rpc(port, "exportMyData", {}, tokenAuthor);
+  check("Sessão da conta excluída deixa de valer", !afterDelete.ok);
+  const logged = db.prepare(`SELECT COUNT(*) AS n FROM privacy_log WHERE event = 'ACCOUNT_DELETED'`).get().n;
+  const logLeaks = JSON.stringify(db.prepare(`SELECT * FROM privacy_log`).all()).includes(regAuthor.user.id);
+  check("Exclusão fica registrada sem guardar quem era", logged === 1 && !logLeaks);
 
   // ---- Update signatures ------------------------------------------------------
   const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });

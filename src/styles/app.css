@@ -7926,4 +7926,178 @@ body.call-fullscreen .dm-call-panel.stream-focus {
   display: inline-flex;
   margin-bottom: 12px;
   cursor: pointer;
+/* ===== Privacy: documents reader, agreement, "Privacidade e dados" ===== */
+.legal-check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-normal);
+  cursor: pointer;
+}
+.legal-check input {
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--brand-purple);
+}
+.link-btn {
+  color: var(--link-color);
+  font: inherit;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+.legal-backdrop {
+  z-index: 3000;
+}
+.policy-gate {
+  z-index: 2900;
+}
+.legal-reader {
+  width: min(760px, 94vw);
+  max-width: none;
+  height: min(82vh, 860px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.legal-reader-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--divider-subtle);
+}
+.legal-reader-tabs {
+  display: flex;
+  gap: 6px;
+}
+.legal-reader-tabs button {
+  padding: 6px 12px;
+  border-radius: 6px;
+  color: var(--interactive-normal);
+  font-weight: 600;
+  font-size: 13px;
+}
+.legal-reader-tabs button.active {
+  background: var(--bg-modifier-selected);
+  color: var(--header-primary);
+}
+.legal-reader-body {
+  overflow-y: auto;
+  padding: 8px 28px 32px;
+  color: var(--text-normal);
+  font-size: 14px;
+  line-height: 1.65;
+  user-select: text;
+}
+.legal-reader-body h1 {
+  font-size: 22px;
+  color: var(--header-primary);
+  margin: 16px 0 6px;
+}
+.legal-reader-body h2 {
+  font-size: 16px;
+  color: var(--header-primary);
+  margin: 24px 0 6px;
+}
+.legal-reader-body p,
+.legal-reader-body ul {
+  margin: 6px 0;
+}
+.legal-reader-body ul {
+  padding-left: 20px;
+}
+.legal-reader-body li {
+  margin: 3px 0;
+}
+.legal-reader-body a {
+  color: var(--link-color);
+}
+.legal-reader-body .legal-table {
+  overflow-x: auto;
+  margin: 10px 0;
+}
+.legal-reader-body table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+.legal-reader-body th,
+.legal-reader-body td {
+  border: 1px solid var(--divider-subtle);
+  padding: 7px 9px;
+  text-align: left;
+  vertical-align: top;
+}
+.legal-reader-body th {
+  background: var(--bg-card, rgba(255, 255, 255, 0.03));
+  color: var(--header-primary);
+}
+.privacy-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 720px;
+}
+.privacy-card {
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--bg-card, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border-faint);
+}
+.privacy-card h3 {
+  font-size: 15px;
+  color: var(--header-primary);
+  margin: 0 0 6px;
+}
+.privacy-card p {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  margin: 0;
+}
+.privacy-card.danger {
+  border-color: color-mix(in srgb, var(--status-red) 45%, transparent);
+}
+.privacy-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.privacy-note {
+  margin-top: 12px !important;
+}
+.privacy-delete-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.privacy-delete-form .form-input {
+  flex: 1;
+  min-width: 160px;
+}
+
+/* Call header: elapsed time next to the call name */
+.call-header-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--divider-subtle, rgba(255, 255, 255, 0.12));
+  margin: 0 4px;
+}
+.call-timer {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--header-secondary, #b5bac1);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }

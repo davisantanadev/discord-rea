@@ -745,8 +745,8 @@ class Store {
     return this.startSession(res);
   }
 
-  async register({ email, displayName, username, password }) {
-    const res = await NativeBridge.rpc("register", { email, displayName, username, password });
+  async register({ email, displayName, username, password, acceptPolicy = false, adultConfirmed = false }) {
+    const res = await NativeBridge.rpc("register", { email, displayName, username, password, acceptPolicy, adultConfirmed });
     if (!res.ok) return res;
     return this.startSession(res);
   }
@@ -837,6 +837,41 @@ class Store {
     }
     this.state.auth.emailGate = null;
     return this.startSession(auth);
+  }
+
+  // ==========================================================================
+  // Privacy (LGPD): policy agreement, "Baixar meus dados", "Excluir minha conta"
+  // ==========================================================================
+  async acceptPrivacyPolicy() {
+    const res = await NativeBridge.rpc("acceptPrivacyPolicy", { adultConfirmed: true });
+    if (res.ok && res.user) {
+      const me = this.state.users[res.user.id];
+      this.state.users[res.user.id] = { ...(me || {}), ...res.user };
+      this.notify();
+    }
+    return res;
+  }
+
+  async exportMyData() {
+    return NativeBridge.rpc("exportMyData", {});
+  }
+
+  async deleteMyAccount({ currentPassword, confirm }) {
+    const res = await NativeBridge.rpc("deleteMyAccount", { currentPassword, confirm });
+    if (!res.ok) return res;
+    // The account no longer exists: leave the call and drop it from this PC
+    if (this.state.voice.connectedChannelId) await this.leaveVoiceChannel().catch(() => {});
+    this.forgetAccountSession(this.state.auth.currentUserId);
+    NativeBridge.setSessionToken(null);
+    if (this.unsubscribeEvents) {
+      this.unsubscribeEvents();
+      this.unsubscribeEvents = null;
+    }
+    this.state.auth.isAuthenticated = false;
+    this.state.auth.emailGate = null;
+    this.state.auth.mode = "login";
+    this.notify();
+    return res;
   }
 
   async logout() {
@@ -1186,6 +1221,9 @@ class Store {
     ) {
       return { ok: true, alreadyConnected: true };
     }
+    // Another call: its own start time (and the server clock is measured again)
+    this.state.voice.callStartedAt = null;
+    this.callClockOffset = null;
 
     // If switching from another voice channel, stop any active screen share first
     if (this.state.voice.screenShareEnabled) {
@@ -1439,13 +1477,32 @@ class Store {
     const ids = participants.map((p) => p.userId);
     const prev = this.roomParticipants.get(channelId);
     this.roomParticipants.set(channelId, ids);
+    if (this.state.voice.connectedChannelId === channelId && ids.includes(meId)) this.trackCallStart(participants);
     if (!prev || this.state.voice.connectedChannelId !== channelId || !ids.includes(meId)) return;
     // DM hang-ups end the call in handleDmCallRoomUpdate, which plays the sound itself
     if (this.state.voice.dmCall) return;
     const soundsMuted = new Set(this.getUserAudioPrefs().soundsMuted);
+    // Someone joined the call I'm in: the join sound (it used to play only for me)
+    if (ids.some((id) => id !== meId && !prev.includes(id) && !soundsMuted.has(id))) {
+      CallSounds.play("join", this.state.settings, null, { force: true });
+    }
     if (prev.some((id) => id !== meId && !ids.includes(id) && !soundsMuted.has(id))) {
       CallSounds.play("leave", this.state.settings, null, { force: true });
     }
+  }
+
+  // When the call started (the earliest person still or ever seen in it while
+  // I'm here), in this PC's clock: the server's times are shifted by how far
+  // this PC's clock is from the server's (measured on my own join)
+  trackCallStart(participants) {
+    const meId = this.state.auth.currentUserId;
+    const mine = participants.find((p) => p.userId === meId);
+    if (this.callClockOffset == null && mine && Number(mine.joinedAt)) this.callClockOffset = Date.now() - Number(mine.joinedAt);
+    const offset = this.callClockOffset || 0;
+    const earliest = Math.min(...participants.map((p) => Number(p.joinedAt) || Infinity));
+    if (!Number.isFinite(earliest)) return;
+    const local = Math.min(earliest + offset, Date.now());
+    if (!this.state.voice.callStartedAt || local < this.state.voice.callStartedAt) this.state.voice.callStartedAt = local;
   }
 
   // Who is in a call room right now (as last reported by the server)
@@ -1627,6 +1684,8 @@ class Store {
       if (this.state.incomingCall?.channelId === endedDmCall) this.state.incomingCall = null;
     }
     NativeBridge.setMediaSessionActive(false);
+    this.state.voice.callStartedAt = null;
+    this.callClockOffset = null;
     Camera.stop();
     Voice.stop();
     if (!this.state.voice.connectedChannelId) return { ok: true };
