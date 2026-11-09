@@ -12,7 +12,7 @@ Titulares: só **usuários adultos** (18+), com confirmação no cadastro. Nenhu
 |---|---|
 | Finalidade | criar a conta, fazer login, recuperar acesso e verificar o e-mail |
 | Base legal | Art. 7º, V (execução de contrato: Termos de Uso) |
-| Dados | e-mail, @username, nome de exibição, hash scrypt da senha, sessões (datas), códigos de verificação |
+| Dados | e-mail, @username, nome de exibição, sessões (datas), códigos de verificação; desde a 1.2.32 a senha não chega ao servidor: ele guarda o hash scrypt de uma chave derivada dela no PC (scrypt + HKDF), o sal, a chave pública X25519 da conta e a chave privada cifrada com uma chave que só a senha produz (AES-256-GCM) |
 | Fonte | o próprio titular |
 | Operadores | Oracle Cloud (hospedagem), Supabase + Brevo (envio do código por e-mail) |
 | Transferência internacional | sim, só e-mail + código (Supabase/Brevo): `transfers.md` |

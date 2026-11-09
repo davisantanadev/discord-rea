@@ -187,6 +187,14 @@ async function setupTestEnvironment() {
   ipcMain.handle("DISCORD_BACKEND_RPC", async (_e, action, params, sessionToken) => {
     return await backendServer.handleClientRequest(action, params || {}, sessionToken || null);
   });
+  // Same login path as the app: passwords become keys before reaching the server
+  const { authCall } = require("../electron/authClient");
+  global.__accountKeys = new Map();
+  ipcMain.handle("ECO_AUTH_CALL", async (_e, action, params, sessionToken) =>
+    authCall((a, p, tk) => backendServer.handleClientRequest(a, p || {}, tk || null), action, params || {}, sessionToken || null, (id, der) => global.__accountKeys.set(id, der))
+  );
+  ipcMain.handle("ECO_ACCOUNT_KEY_STATUS", (_e, userId) => ({ ready: global.__accountKeys.has(userId) }));
+  ipcMain.on("ECO_ACCOUNT_KEY_FORGET", (_e, userId) => global.__accountKeys.delete(userId));
   // Same capture code as the app: real monitors/windows, getDisplayMedia answered natively
   registerScreenCaptureHandlers(ipcMain, session.defaultSession);
   ipcMain.on("DISCORD_MEDIA_SESSION", () => {});
@@ -1444,7 +1452,7 @@ async function runVerification() {
 
     // Someone without permission cannot edit the server
     const mariaId = Object.values(store.getState().users).find((u) => u.username === "maria_real").id;
-    const mariaLogin = await window.DiscordNative.backend.rpc("login", { emailOrUsername: "maria_real", password: "password123" });
+    const mariaLogin = await window.DiscordNative.auth.call("login", { emailOrUsername: "maria_real", password: "password123" });
     const mariaEdit = await window.DiscordNative.backend.rpc("updateGuild", { guildId: guild.id, name: "Hack" }, mariaLogin.sessionToken);
     const emptyName = await store.updateGuild(guild.id, { name: "   " });
 
@@ -1534,7 +1542,7 @@ async function runVerification() {
     const q = (sel) => { const el = document.querySelector(sel); if (!el) throw new Error("Elemento não encontrado: " + sel); return el; };
     const { CallSounds } = await import("./services/gatewayAdapter.js");
     // Everything sent through rpc() here is done by Maria, with her own session
-    const mariaLogin = await window.DiscordNative.backend.rpc("login", { emailOrUsername: "maria_real", password: "password123" });
+    const mariaLogin = await window.DiscordNative.auth.call("login", { emailOrUsername: "maria_real", password: "password123" });
     const rpc = (action, params) => window.DiscordNative.backend.rpc(action, params, mariaLogin.sessionToken);
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const waitFor = async (fn, ms = 5000) => {
@@ -1652,7 +1660,7 @@ async function runVerification() {
 
     // No token: rejected. Maria's token with Davis's id: still acts as Maria.
     const anon = await backend.rpc("getStateSnapshot", { userId: meId });
-    const maria = await backend.rpc("login", { emailOrUsername: "maria_real", password: "password123" });
+    const maria = await window.DiscordNative.auth.call("login", { emailOrUsername: "maria_real", password: "password123" });
     const forged = await backend.rpc("getStateSnapshot", { userId: meId, actorId: meId }, maria.sessionToken);
 
     // Invite links point at our own server, never discord.gg
@@ -1784,13 +1792,13 @@ async function runVerification() {
     const emailVerified = sec.emailVerified;
 
     // Password: wrong current password is refused; a correct change signs out other sessions
-    const otherDevice = await backend.rpc("login", { emailOrUsername: "davis_dev", password: "password123" });
+    const otherDevice = await window.DiscordNative.auth.call("login", { emailOrUsername: "davis_dev", password: "password123" });
     const wrongCurrent = await store.changePassword("senha-errada", "novaSenha123");
     const changed = await store.changePassword("password123", "novaSenha123");
     const otherAfter = await backend.rpc("getStateSnapshot", {}, otherDevice.sessionToken);
     const thisStillWorks = (await store.getAccountSecurity()).ok;
-    const oldPwLogin = await backend.rpc("login", { emailOrUsername: "davis_dev", password: "password123" });
-    const newPwLogin = await backend.rpc("login", { emailOrUsername: "davis_dev", password: "novaSenha123" });
+    const oldPwLogin = await window.DiscordNative.auth.call("login", { emailOrUsername: "davis_dev", password: "password123" });
+    const newPwLogin = await window.DiscordNative.auth.call("login", { emailOrUsername: "davis_dev", password: "novaSenha123" });
     await store.changePassword("novaSenha123", "password123");
 
     // Phone verification was removed: no phone row, no phone actions
@@ -2080,8 +2088,8 @@ async function runVerification() {
   // Signaling stays private: a third party cannot send setup messages into the call
   const outsiderBlocked = await mainWin.webContents.executeJavaScript(`(async () => {
     const backend = window.DiscordNative.backend;
-    await backend.rpc("register", { email: "intruso@exemplo.com", username: "intruso", displayName: "Intruso", password: "chaveIntrusa42", acceptPolicy: true, adultConfirmed: true });
-    const login = await backend.rpc("login", { emailOrUsername: "intruso", password: "chaveIntrusa42" });
+    await window.DiscordNative.auth.call("register", { email: "intruso@exemplo.com", username: "intruso", displayName: "Intruso", password: "chaveIntrusa42", acceptPolicy: true, adultConfirmed: true });
+    const login = await window.DiscordNative.auth.call("login", { emailOrUsername: "intruso", password: "chaveIntrusa42" });
     const res = await backend.rpc("RTC_SIGNAL", { channelId: "c_voice_lounge", targetUserId: "u_davis", signalType: "offer", signalData: {} }, login.sessionToken);
     return res.ok === false;
   })()`);
@@ -2144,8 +2152,8 @@ async function runVerification() {
     };
 
     // A brand-new account starts with no servers at all
-    await backend.rpc("register", { email: "banido@exemplo.com", username: "banido", displayName: "Banido", password: "chaveIntrusa42", acceptPolicy: true, adultConfirmed: true });
-    const login = await backend.rpc("login", { emailOrUsername: "banido", password: "chaveIntrusa42" });
+    await window.DiscordNative.auth.call("register", { email: "banido@exemplo.com", username: "banido", displayName: "Banido", password: "chaveIntrusa42", acceptPolicy: true, adultConfirmed: true });
+    const login = await window.DiscordNative.auth.call("login", { emailOrUsername: "banido", password: "chaveIntrusa42" });
     const firstSnap = await backend.rpc("getStateSnapshot", {}, login.sessionToken);
     const newAccountEmpty = firstSnap.snapshot.guilds.length === 0;
 
@@ -2184,7 +2192,7 @@ async function runVerification() {
     const linkOk = Boolean(document.querySelector('a.chat-link[data-url="https://example.com/pagina?x=1&y=2"]'));
 
     // Maria typing shows up under Davis's chat box, and goes away with her message
-    const maria = await backend.rpc("login", { emailOrUsername: "maria_real", password: "password123" });
+    const maria = await window.DiscordNative.auth.call("login", { emailOrUsername: "maria_real", password: "password123" });
     await backend.rpc("typing", { channelId: "c_general" }, maria.sessionToken);
     const typingShown = await waitFor(() => (document.querySelector('[data-testid="typing-indicator"]')?.textContent || "").includes("digitando"));
     await backend.rpc("sendMessage", { channelId: "c_general", content: "oi" }, maria.sessionToken);
@@ -2277,7 +2285,7 @@ async function runVerification() {
     };
     store.selectGuild("g_rea", "c_general");
     const guild = () => store.getState().guilds.find((g) => g.id === "g_rea");
-    const maria = await backend.rpc("login", { emailOrUsername: "maria_real", password: "password123" });
+    const maria = await window.DiscordNative.auth.call("login", { emailOrUsername: "maria_real", password: "password123" });
     const mariaId = maria.user.id;
     const as = (action, params) => backend.rpc(action, params, maria.sessionToken);
 

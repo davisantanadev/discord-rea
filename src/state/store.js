@@ -728,6 +728,8 @@ class Store {
 
   forgetAccountSession(userId) {
     this.setSavedAccounts(this.getSavedAccounts().map((a) => (a.id === userId ? { ...a, sessionToken: null } : a)));
+    // The account's private key leaves this PC with its session
+    if (typeof window !== "undefined") window.DiscordNative?.auth?.forgetKey?.(userId);
   }
 
   hasSavedSession(userId) {

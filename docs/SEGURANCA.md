@@ -56,6 +56,25 @@ Atualizado na versão 1.2.27.
 - Chamadas usam o STUN do próprio servidor (o do Google não vê mais o IP de ninguém) e há
   a opção "Ocultar meu IP nas chamadas" (só retransmissão).
 
+## Ponta a ponta — fase 1: chaves da conta (1.2.32)
+
+- A senha não sai do PC. `electron/authClient.js` (processo principal) deriva do
+  sal da conta, com scrypt (N=2^15) e HKDF, uma `authKey` (vai ao servidor, que
+  guarda só um hash scrypt dela) e uma `encKey` (nunca sai do PC).
+- Cada conta tem um par X25519 (`electron/accountKeys.js`). A chave privada vai
+  ao servidor só cifrada com a `encKey` (AES-256-GCM): um login em outro PC
+  recebe esse pacote e o abre sozinho. No PC, fica em `account-keys.json`,
+  cifrada pelo Windows (safeStorage), e sai junto com o logout.
+- Contas antigas mudam sozinhas: no próximo login com senha, ou na primeira
+  confirmação de senha numa sessão salva. Depois disso, o servidor recusa a
+  senha em texto (código `UPDATE_REQUIRED`), e o cadastro só aceita o formato novo.
+- Limite sem verificação de chaves: um servidor alterado de propósito poderia
+  entregar chaves falsas. Protege contra vazamento do banco e dos backups e
+  contra leitura por quem administra o servidor.
+- Próximas fases: DMs cifradas, servidores e canais (repasse automático de
+  chaves e troca de chave quando alguém sai), busca e exportação no app e
+  política 1.1.
+
 ## Privacidade (LGPD) — pasta `.lgpd/`
 - Política de Privacidade e Termos de Uso v1.0 no app (gerados de `.lgpd/policies/` por
   `scripts/build-legal.js`) e no site.

@@ -3,6 +3,16 @@
 // o que mudou no código. Ao publicar uma versão nova, acrescente a entrada aqui.
 export const CHANGELOG = [
   {
+    version: "1.2.32",
+    date: "2026-11-09",
+    title: "Login mais seguro",
+    items: [
+      "Sua senha não sai mais do seu PC: o app manda ao servidor só uma chave feita a partir dela.",
+      "Cada conta ganha as chaves que vão proteger as mensagens de ponta a ponta nas próximas versões. Não precisa fazer nada.",
+      "Contas antigas passam para o novo login sozinhas, no próximo login ou ao confirmar a senha."
+    ]
+  },
+  {
     version: "1.2.31",
     date: "2026-11-09",
     title: "Fotos na call do servidor",

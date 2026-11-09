@@ -13,6 +13,8 @@ const os = require("os");
 const path = require("path");
 const http = require("http");
 const crypto = require("crypto");
+const { authCall } = require("../electron/authClient");
+const accountKeys = require("../electron/accountKeys");
 const { DiscordBackendServer } = require("../electron/backendServer");
 const { readSignedManifest } = require("../electron/updateSignature");
 
@@ -42,9 +44,16 @@ function request(port, method, urlPath, { body, headers = {}, readAll = true } =
   });
 }
 
+// What the app does: passwords become keys before anything is sent (electron/authClient.js)
+const lastKeys = new Map(); // userId -> private key handed back by a login
 async function rpc(port, action, params = {}, token = null) {
   // Sign-ups agree to the policy and confirm 18+ unless a check says otherwise
   if (action === "register" && !("acceptPolicy" in params)) params = { acceptPolicy: true, adultConfirmed: true, ...params };
+  return authCall((a, p, t) => rawRpc(port, a, p, t), action, params, token, (userId, der) => lastKeys.set(userId, der));
+}
+
+// Straight to the server, exactly as given (to check what it refuses)
+async function rawRpc(port, action, params = {}, token = null) {
   const res = await request(port, "POST", "/api/rpc", { body: { action, params }, headers: token ? { Authorization: `Bearer ${token}` } : {} });
   try {
     return { status: res.status, ...JSON.parse(res.body) };
@@ -265,6 +274,110 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     "Exportação traz as mensagens da pessoa e nunca a senha",
     exported.ok && exported.data.messages.some((m) => m.text === secret) && !JSON.stringify(exported.data).includes("password_hash") && !JSON.stringify(exported.data).includes("scrypt$")
   );
+
+  // ---- End-to-end keys: the password never reaches the server -------------------
+  {
+    // The checks above used up this address's sign-up allowance
+    server.authAttempts.clear();
+    const seen = [];
+    const original = server.handleClientRequest.bind(server);
+    server.handleClientRequest = (action, params, token, meta) => {
+      seen.push(JSON.stringify(params || {}));
+      return original(action, params, token, meta);
+    };
+    const pubOf = (der) =>
+      crypto.createPublicKey(crypto.createPrivateKey({ key: der, format: "der", type: "pkcs8" })).export({ type: "spki", format: "der" }).toString("base64");
+    const hashMatches = (password, stored) => {
+      const [, salt, hash] = String(stored).split("$");
+      return crypto.scryptSync(password, salt, 64).toString("hex") === hash;
+    };
+
+    const pw = "Cofre" + crypto.randomBytes(5).toString("hex") + "9";
+    const uname = "e2e_" + crypto.randomBytes(3).toString("hex");
+    const reg = await rpc(port, "register", { email: `${uname}@teste.dev`, username: uname, displayName: "E2E", password: pw });
+    const row = server.db.prepare(`SELECT * FROM users WHERE id = ?`).get(reg.user?.id || "");
+    check("Cadastro funciona sem a senha sair do PC", reg.ok && !seen.some((s) => s.includes(pw)), reg.error || "");
+    check("Conta nova já nasce com chaves de ponta a ponta", row?.auth_mode === "e2e" && accountKeys.isValidPublicKey(row.public_key) && String(row.key_bundle).startsWith("kb1:"));
+    check("O que o servidor guarda não confere com a senha", Boolean(row) && !hashMatches(pw, row.password_hash));
+    const keyAtSignup = lastKeys.get(reg.user?.id);
+    check("A chave privada fica no PC e bate com a pública do servidor", Boolean(keyAtSignup) && pubOf(keyAtSignup) === row?.public_key);
+
+    const legacyReg = await rawRpc(port, "register", { email: `x${uname}@teste.dev`, username: "x" + uname, displayName: "X", password: pw, acceptPolicy: true, adultConfirmed: true });
+    check("Servidor recusa cadastro que manda a senha", !legacyReg.ok && legacyReg.code === "UPDATE_REQUIRED");
+    const weak = await rpc(port, "register", { email: `w${uname}@teste.dev`, username: "w" + uname, displayName: "W", password: "senha123" });
+    check("Senha fraca é recusada no próprio app", !weak.ok && /comum|fácil/.test(weak.error || ""));
+
+    seen.length = 0;
+    lastKeys.clear();
+    const login = await rpc(port, "login", { emailOrUsername: uname, password: pw });
+    check("Login funciona sem a senha sair do PC", login.ok && !seen.some((s) => s.includes(pw)), login.error || "");
+    check("Login devolve a mesma chave da conta (outro PC recebe sozinho)", Buffer.isBuffer(lastKeys.get(reg.user?.id)) && lastKeys.get(reg.user?.id).equals(keyAtSignup));
+    check("O pacote cifrado da chave não chega à página", login.ok && login.keyBundle === undefined);
+    const wrong = await rpc(port, "login", { emailOrUsername: uname, password: pw + "x" });
+    check("Senha errada não entra", !wrong.ok);
+    const plainLogin = await rawRpc(port, "login", { emailOrUsername: uname, password: pw });
+    check("Servidor recusa a senha em texto para conta com chaves", !plainLogin.ok && plainLogin.code === "UPDATE_REQUIRED");
+    const pre1 = await rawRpc(port, "prelogin", { identifier: "ninguem@nada.dev" });
+    const pre2 = await rawRpc(port, "prelogin", { identifier: "ninguem@nada.dev" });
+    const pre3 = await rawRpc(port, "prelogin", { identifier: "outro@nada.dev" });
+    check("Conta inexistente recebe um sal com cara de real, sempre o mesmo", pre1.mode === "e2e" && pre1.salt === pre2.salt && pre1.salt !== pre3.salt);
+    const kdfAnon = await rawRpc(port, "getMyKdf", {}, null);
+    check("Configuração de chave da conta exige login", !kdfAnon.ok);
+
+    // Change the password: same keys, sealed again
+    const tok = login.sessionToken;
+    const newPw = pw + "Z1";
+    seen.length = 0;
+    const changed = await rpc(port, "changePassword", { currentPassword: pw, newPassword: newPw }, tok);
+    check("Trocar a senha funciona sem nenhuma das duas sair do PC", changed.ok && !seen.some((s) => s.includes(pw) || s.includes(newPw)), changed.error || "");
+    lastKeys.clear();
+    const afterChange = await rpc(port, "login", { emailOrUsername: uname, password: newPw });
+    const oldAfter = await rpc(port, "login", { emailOrUsername: uname, password: pw });
+    check("Depois da troca: senha nova entra, antiga não", afterChange.ok && !oldAfter.ok);
+    check("A troca de senha mantém a mesma chave da conta", lastKeys.get(reg.user?.id)?.equals(keyAtSignup) === true);
+    const badChange = await rpc(port, "changePassword", { currentPassword: "errada123", newPassword: newPw + "2" }, afterChange.sessionToken);
+    check("Trocar senha com a senha atual errada é recusado", !badChange.ok);
+    const plainConfirm = await rawRpc(port, "deleteMyAccount", { currentPassword: newPw, confirm: "EXCLUIR" }, afterChange.sessionToken);
+    check("Confirmar a senha em texto não vale para conta com chaves", !plainConfirm.ok);
+
+    // An account from before: switches to keys on its next login
+    const insertLegacy = (id, password) => {
+      const s = crypto.randomBytes(16).toString("hex");
+      server.db
+        .prepare(
+          `INSERT INTO users (id, email, username, password_hash, display_name, created_at, updated_at, version, email_verified, policy_version_accepted, adult_confirmed)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, '1.0', 1)`
+        )
+        .run(id, `${id}@teste.dev`, id, `scrypt$${s}$${crypto.scryptSync(password, s, 64).toString("hex")}`, "Antiga", "01 Jan 2026", Date.now());
+    };
+    const legacyId = "u_leg" + crypto.randomBytes(3).toString("hex");
+    const legacyPw = "Antiga" + crypto.randomBytes(4).toString("hex") + "7";
+    insertLegacy(legacyId, legacyPw);
+    const preLegacy = await rawRpc(port, "prelogin", { identifier: legacyId });
+    lastKeys.clear();
+    const legacyLogin = await rpc(port, "login", { emailOrUsername: legacyId, password: legacyPw });
+    const legacyRow = server.db.prepare(`SELECT * FROM users WHERE id = ?`).get(legacyId);
+    check(
+      "Conta antiga ganha chaves no próximo login",
+      preLegacy.mode === "legacy" && legacyLogin.ok && legacyLogin.migrated === true && legacyRow.auth_mode === "e2e" && !hashMatches(legacyPw, legacyRow.password_hash)
+    );
+    const legacyKey = lastKeys.get(legacyId);
+    lastKeys.clear();
+    const legacyAgain = await rpc(port, "login", { emailOrUsername: legacyId, password: legacyPw });
+    check("Conta convertida entra com a mesma senha e recebe a mesma chave", legacyAgain.ok && Boolean(legacyKey) && lastKeys.get(legacyId)?.equals(legacyKey) === true);
+
+    // Saved session from before (no password typed): switches when the password is confirmed
+    const sessId = "u_ses" + crypto.randomBytes(3).toString("hex");
+    const sessPw = "Sessao" + crypto.randomBytes(4).toString("hex") + "5";
+    insertLegacy(sessId, sessPw);
+    const oldStyle = await rawRpc(port, "login", { emailOrUsername: sessId, password: sessPw });
+    const sessChange = await rpc(port, "changePassword", { currentPassword: sessPw, newPassword: sessPw + "N1" }, oldStyle.sessionToken);
+    const sessRow = server.db.prepare(`SELECT * FROM users WHERE id = ?`).get(sessId);
+    check("Sessão antiga: confirmar a senha converte a conta e troca a senha", oldStyle.ok && sessChange.ok && sessRow.auth_mode === "e2e", sessChange.error || "");
+    const sessLogin = await rpc(port, "login", { emailOrUsername: sessId, password: sessPw + "N1" });
+    check("Depois da conversão, a senha nova entra", sessLogin.ok);
+    server.handleClientRequest = original;
+  }
 
   // ---- Calls: nobody stays in a call as a ghost ----------------------------------
   const voiceCh = server.db.prepare(`SELECT id FROM channels WHERE guild_id = ? AND type = 'voice' LIMIT 1`).get(guildId);

@@ -5,6 +5,8 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const { loadDataKey, createSealer } = require("./dataCrypto");
+const { validateNewPassword } = require("./passwordRules");
+const accountKeys = require("./accountKeys");
 const { DatabaseSync } = require("node:sqlite");
 const { searchGifs, prefetchTrendingGifs, GIF_CATEGORIES } = require("./gifLibrary");
 const { getGameArt } = require("./gameCatalog");
@@ -74,15 +76,10 @@ const RATE_LIMITS = {
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const LARGE_BODY_ACTIONS = new Set(["uploadMedia", "UPLOAD_MEDIA"]);
 
-// The most common passwords (refused for new accounts and password changes)
-const COMMON_PASSWORDS = new Set([
-  "12345678", "123456789", "1234567890", "password", "password1", "qwerty123", "abc12345", "senha123",
-  "senha1234", "senha12345", "11111111", "00000000", "a1b2c3d4", "iloveyou1", "admin123", "brasil123",
-  "flamengo123", "corinthians1", "palmeiras1", "q1w2e3r4", "1q2w3e4r", "qwertyuiop", "mudar123", "teste123"
-]);
 
 // Actions anyone may call without a session
 const PUBLIC_ACTIONS = new Set([
+  "prelogin",
   "AUTH_LOGIN",
   "login",
   "AUTH_REGISTER",
@@ -111,6 +108,8 @@ const FEEDBACK_MAX_CHARS = 2000;
 const FEEDBACK_PER_HOUR = 5;
 
 const UNVERIFIED_ALLOWED_ACTIONS = new Set([
+  "getMyKdf",
+  "migrateAuth",
   "acceptPrivacyPolicy",
   "exportMyData",
   "deleteMyAccount",
@@ -246,14 +245,6 @@ function maskEmail(email) {
   return `${visible}${"•".repeat(Math.max(1, user.length - visible.length))}@${domain}`;
 }
 
-function validateNewPassword(password) {
-  const pw = String(password || "");
-  if (pw.length < 8) return "A senha deve ter pelo menos 8 caracteres.";
-  if (pw.length > 128) return "A senha deve ter no máximo 128 caracteres.";
-  if (!/[a-zA-Z]/.test(pw) || !/\d/.test(pw)) return "Use letras e números na senha.";
-  if (COMMON_PASSWORDS.has(pw.toLowerCase())) return "Essa senha é muito comum e fácil de adivinhar. Escolha outra.";
-  return null;
-}
 
 function detectFileSignature(buffer, declaredMime, purpose, declaredName = "") {
   if (!Buffer.isBuffer(buffer) || buffer.length < 8) {
@@ -396,7 +387,10 @@ class DiscordBackendServer {
     this.dataDir = dataDir;
     this.uploadsDir = path.join(dataDir, "uploads");
     // Message text, replies, polls and attachment details are stored encrypted (electron/dataCrypto.js)
-    this.sealer = createSealer(loadDataKey(dataDir));
+    const dataKey = loadDataKey(dataDir);
+    this.sealer = createSealer(dataKey);
+    // Salts answered for e-mails with no account look like real ones
+    this.preloginSecret = crypto.createHash("sha256").update("huddle/prelogin/").update(dataKey).digest();
     fs.mkdirSync(this.uploadsDir, { recursive: true });
     this.eventTickets = new Map(); // ticket -> { userId, expiresAt }
     this.rateCounters = new Map(); // "userId|bucket" -> { start, count }
@@ -613,6 +607,15 @@ class DiscordBackendServer {
     addCol("users", "policy_version_accepted", "TEXT DEFAULT NULL");
     addCol("users", "policy_accepted_at", "INTEGER DEFAULT NULL");
     addCol("users", "adult_confirmed", "INTEGER NOT NULL DEFAULT 0");
+    // End-to-end encryption: "e2e" accounts log in with a key made from the
+    // password on the person's PC (password_hash holds a hash of that key, never
+    // of the password); "legacy" ones switch on their next login with the password
+    addCol("users", "auth_mode", "TEXT NOT NULL DEFAULT 'legacy'");
+    addCol("users", "kdf_salt", "TEXT");
+    addCol("users", "kdf_id", "TEXT");
+    addCol("users", "public_key", "TEXT");
+    addCol("users", "key_bundle", "TEXT");
+    addCol("users", "keys_updated_at", "INTEGER");
     // Record of privacy requests (export, account deletion, agreement). The
     // person is identified by a hash so the record survives the deletion
     // without keeping who it was (proof of compliance, LGPD Art. 37)
@@ -1228,6 +1231,10 @@ class DiscordBackendServer {
       directConversations: db.prepare(`SELECT COUNT(*) AS n FROM dm_channels WHERE user1_id = ? OR user2_id = ?`).get(userId, userId).n,
       messages,
       threadReplies,
+      encryption: {
+        mode: account.auth_mode === "e2e" ? "chaves de ponta a ponta" : "senha (conta antiga)",
+        publicKey: account.public_key || null
+      },
       feedbackSent: db
         .prepare(`SELECT kind, message, app_version, created_at FROM feedback WHERE user_id = ? ORDER BY created_at`)
         .all(userId)
@@ -1996,10 +2003,31 @@ class DiscordBackendServer {
     };
   }
 
-  requireCurrentPassword(row, password) {
+  // Confirms the current password: e2e accounts send a proof made from it
+  // (currentAuthKey); older accounts still send the password itself
+  requireCurrentPassword(row, params = {}) {
+    if (row.auth_mode === "e2e") {
+      if (params.currentAuthKey === undefined) {
+        return params.currentPassword ? "Atualize o app para continuar." : "Informe sua senha atual.";
+      }
+      if (!verifyPassword(String(params.currentAuthKey), row.password_hash)) return "Senha atual incorreta.";
+      return null;
+    }
+    const password = params.currentPassword;
     if (!password) return "Informe sua senha atual.";
     if (!verifyPassword(password, row.password_hash)) return "Senha atual incorreta.";
     return null;
+  }
+
+  // Switches an account to end-to-end keys (sign-up, or an older account's next login)
+  applyAccountMaterial(userId, m) {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE users SET auth_mode = 'e2e', password_hash = ?, kdf_salt = ?, kdf_id = ?, public_key = ?, key_bundle = ?,
+         keys_updated_at = ?, updated_at = ? WHERE id = ?`
+      )
+      .run(hashPassword(m.authKey), m.kdfSalt, m.kdf, m.publicKey, m.keyBundle, now, now, userId);
   }
 
   // ==========================================================================
@@ -2160,28 +2188,85 @@ class DiscordBackendServer {
         return { ok: true, data: snap, snapshot: snap };
       }
 
+      // First step of a login: how this account derives its key from the password
+      case "prelogin": {
+        const clean = String(params.identifier || "").trim().replace(/^@+/, "").toLowerCase();
+        const row = clean
+          ? this.db.prepare(`SELECT auth_mode, kdf_salt, kdf_id FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?`).get(clean, clean)
+          : null;
+        if (row && row.auth_mode === "e2e") return { ok: true, mode: "e2e", salt: row.kdf_salt, kdf: row.kdf_id };
+        if (row) return { ok: true, mode: "legacy" };
+        return { ok: true, mode: "e2e", salt: accountKeys.placeholderSalt(this.preloginSecret, clean), kdf: accountKeys.KDF_ID };
+      }
+
       case "AUTH_LOGIN":
       case "login": {
         const clean = String(params.emailOrUsername || params.email || "")
           .trim()
           .replace(/^@+/, "")
           .toLowerCase();
-        const password = String(params.password || "");
-        const row = this.db
+        let row = this.db
           .prepare(`SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?`)
           .get(clean, clean);
         if (!row) {
           return { ok: false, code: "ACCOUNT_NOT_FOUND", error: "Conta não encontrada. Verifique seu e-mail/@username ou cadastre-se." };
         }
-        const passwordOk = verifyPassword(password, row.password_hash);
-        if (!passwordOk) {
-          return { ok: false, error: "Senha incorreta." };
-        }
-        if (passwordOk && isLegacyPasswordHash(row.password_hash)) {
-          this.db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(hashPassword(password), row.id);
+        let migrated = false;
+        if (row.auth_mode === "e2e") {
+          // The password itself is never accepted for these accounts
+          if (params.authKey === undefined) return { ok: false, code: "UPDATE_REQUIRED", error: "Atualize o app para entrar nesta conta." };
+          if (!verifyPassword(String(params.authKey), row.password_hash)) return { ok: false, error: "Senha incorreta." };
+        } else {
+          const password = String(params.password || "");
+          const passwordOk = verifyPassword(password, row.password_hash);
+          if (!passwordOk) {
+            return { ok: false, error: "Senha incorreta." };
+          }
+          if (params.migrate) {
+            // Last time this server sees the password: from now on, keys
+            const problem = accountKeys.validateMaterial(params.migrate);
+            if (problem) return { ok: false, error: problem };
+            this.applyAccountMaterial(row.id, params.migrate);
+            migrated = true;
+          } else if (isLegacyPasswordHash(row.password_hash)) {
+            this.db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(hashPassword(password), row.id);
+          }
+          row = this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(row.id);
         }
         const snap = this.getBootstrapState(row.id);
-        return { ok: true, user: this.serializeUser(row), data: snap, snapshot: snap };
+        return {
+          ok: true,
+          user: this.serializeUser(row),
+          data: snap,
+          snapshot: snap,
+          migrated,
+          // Sealed with a key only the person's password produces
+          keyBundle: row.auth_mode === "e2e" && !migrated ? row.key_bundle : undefined
+        };
+      }
+
+      // The current account's key settings (to prove the current password, or change it)
+      case "getMyKdf": {
+        const actorId = this.resolveUserId(params.actorId || params.userId);
+        const row = actorId ? this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId) : null;
+        if (!row) return { ok: false, status: 401, error: "Autenticação necessária." };
+        if (row.auth_mode !== "e2e") return { ok: true, mode: "legacy" };
+        return { ok: true, mode: "e2e", salt: row.kdf_salt, kdf: row.kdf_id, keyBundle: row.key_bundle, publicKey: row.public_key };
+      }
+
+      // An account signed in from before (saved session) switching to keys
+      case "migrateAuth": {
+        const actorId = this.resolveUserId(params.actorId || params.userId);
+        const row = actorId ? this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId) : null;
+        if (!row) return { ok: false, status: 401, error: "Autenticação necessária." };
+        if (row.auth_mode === "e2e") return { ok: false, error: "Esta conta já usa chaves." };
+        if (!params.currentPassword || !verifyPassword(String(params.currentPassword), row.password_hash)) {
+          return { ok: false, status: 403, error: "Senha atual incorreta." };
+        }
+        const problem = accountKeys.validateMaterial(params);
+        if (problem) return { ok: false, error: problem };
+        this.applyAccountMaterial(actorId, params);
+        return { ok: true, userId: actorId };
       }
 
       case "AUTH_REGISTER":
@@ -2193,8 +2278,13 @@ class DiscordBackendServer {
         }
         const email = String(params.email || "").trim().toLowerCase();
         const displayName = String(params.displayName || params.username || "").trim();
-        const password = String(params.password || "");
         const uCheck = validateUsername(params.username);
+        // The app sends a key made from the password, never the password
+        if (params.password !== undefined && params.authKey === undefined) {
+          return { ok: false, code: "UPDATE_REQUIRED", error: "Atualize o app para criar uma conta." };
+        }
+        const materialProblem = accountKeys.validateMaterial(params);
+        if (materialProblem) return { ok: false, error: materialProblem };
 
         if (!email || !email.includes("@")) {
           return { ok: false, error: "Informe um endereço de e-mail válido." };
@@ -2202,9 +2292,6 @@ class DiscordBackendServer {
         if (!uCheck.valid) {
           return { ok: false, error: uCheck.reason };
         }
-        // New accounts follow the same rules as a password change (old accounts are not forced)
-        const passwordProblem = validateNewPassword(password);
-        if (passwordProblem) return { ok: false, error: passwordProblem };
 
         const existingEmail = this.db.prepare(`SELECT id FROM users WHERE LOWER(email) = ?`).get(email);
         if (existingEmail) {
@@ -2234,7 +2321,8 @@ class DiscordBackendServer {
               badges_json, created_at, updated_at, version
             ) VALUES (?, ?, ?, ?, ?, '', '', '', 'online', '#5865f2', '#5865f2', 'color', 50, '["Active Developer"]', ?, ?, 1)`
           )
-          .run(id, email, uCheck.normalized, hashPassword(password), displayName || uCheck.normalized, createdAt, now);
+          .run(id, email, uCheck.normalized, hashPassword(params.authKey), displayName || uCheck.normalized, createdAt, now);
+        this.applyAccountMaterial(id, params);
 
         this.db
           .prepare(`INSERT OR IGNORE INTO user_preferences (user_id, updated_at) VALUES (?, ?)`)
@@ -3486,7 +3574,7 @@ class DiscordBackendServer {
         if (!actorId) return { ok: false, status: 401, error: "Autenticação necessária." };
         const me = this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId);
         if (!me) return { ok: false, status: 404, error: "Conta não encontrada." };
-        const pwError = this.requireCurrentPassword(me, params.currentPassword);
+        const pwError = this.requireCurrentPassword(me, params);
         if (pwError) return { ok: false, status: 403, error: pwError };
         if (String(params.confirm || "").trim().toUpperCase() !== "EXCLUIR") {
           return { ok: false, error: 'Digite EXCLUIR para confirmar.' };
@@ -3504,7 +3592,7 @@ class DiscordBackendServer {
         if (!guild) return { ok: false, status: 404, error: "Servidor não encontrado." };
         if (guild.owner_id !== actorId) return { ok: false, status: 403, error: "Só o dono pode apagar o servidor." };
         const me = this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId);
-        const pwError = this.requireCurrentPassword(me, params.currentPassword);
+        const pwError = this.requireCurrentPassword(me, params);
         if (pwError) return { ok: false, status: 403, error: pwError };
 
         const channelIds = this.db.prepare(`SELECT id FROM channels WHERE guild_id = ?`).all(guildId).map((r) => r.id);
@@ -4619,7 +4707,7 @@ class DiscordBackendServer {
         const actorId = this.resolveUserId(params.actorId || params.userId);
         const row = this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId);
         if (!row) return { ok: false, status: 404, error: "Conta não encontrada." };
-        const pwError = this.requireCurrentPassword(row, params.currentPassword);
+        const pwError = this.requireCurrentPassword(row, params);
         if (pwError) return { ok: false, status: 403, error: pwError };
         const newEmail = normalizeEmail(params.newEmail);
         if (!isValidEmail(newEmail)) return { ok: false, error: "Informe um endereço de e-mail válido." };
@@ -4656,8 +4744,21 @@ class DiscordBackendServer {
         const actorId = this.resolveUserId(params.actorId || params.userId);
         const row = this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId);
         if (!row) return { ok: false, status: 404, error: "Conta não encontrada." };
-        const pwError = this.requireCurrentPassword(row, params.currentPassword);
+        const pwError = this.requireCurrentPassword(row, params);
         if (pwError) return { ok: false, status: 403, error: pwError };
+        if (row.auth_mode === "e2e") {
+          // Same account keys, sealed again with the new password on the person's PC
+          const problem = accountKeys.validateMaterial(params, "new");
+          if (problem) return { ok: false, error: problem };
+          const now = Date.now();
+          this.db
+            .prepare(
+              `UPDATE users SET password_hash = ?, kdf_salt = ?, kdf_id = ?, key_bundle = ?, keys_updated_at = ?,
+               password_updated_at = ?, updated_at = ? WHERE id = ?`
+            )
+            .run(hashPassword(params.newAuthKey), params.newKdfSalt, params.newKdf, params.newKeyBundle, now, now, now, actorId);
+          return { ok: true, security: this.getAccountSecurity(actorId) };
+        }
         const newPassword = String(params.newPassword || "");
         const invalid = validateNewPassword(newPassword);
         if (invalid) return { ok: false, error: invalid };

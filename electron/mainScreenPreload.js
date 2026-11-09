@@ -100,6 +100,13 @@ const DiscordNative = {
     getInfoSync: () => ipcRenderer.sendSync("DISCORD_BACKEND_GET_INFO_SYNC"),
     rpc: (action, params, sessionToken) => ipcRenderer.invoke("DISCORD_BACKEND_RPC", action, params, sessionToken)
   },
+  // Login/sign-up/password confirmations: done by the main process, which turns
+  // the password into keys so it never leaves this PC
+  auth: {
+    call: (action, params, sessionToken) => ipcRenderer.invoke("ECO_AUTH_CALL", action, params, sessionToken),
+    keyStatus: (userId) => ipcRenderer.invoke("ECO_ACCOUNT_KEY_STATUS", userId),
+    forgetKey: (userId) => ipcRenderer.send("ECO_ACCOUNT_KEY_FORGET", userId)
+  },
   hotkeys: {
     getMuteHotkey: () => ipcRenderer.sendSync("DISCORD_MUTE_HOTKEY_GET_SYNC"),
     setMuteHotkey: (accelerator) => ipcRenderer.sendSync("DISCORD_MUTE_HOTKEY_SET_SYNC", accelerator)

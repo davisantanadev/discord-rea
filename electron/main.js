@@ -23,6 +23,7 @@ const os = require("os");
 const fs = require("fs");
 const { execFile } = require("child_process");
 const { DiscordBackendServer } = require("./backendServer");
+const { authCall } = require("./authClient");
 const { registerScreenCaptureHandlers } = require("./screenCapture");
 const { loadAppConfig } = require("./appConfig");
 const { startGameDetector } = require("./gameDetector");
@@ -553,6 +554,62 @@ function loginEncryptionReady() {
   } catch (_) {
     return false;
   }
+}
+
+// ---- Account keys (end-to-end encryption) -----------------------------------
+// The private key of each account signed in on this PC, kept sealed by Windows
+// (safeStorage/DPAPI). Without that protection it stays in memory only: the
+// next login with the password brings it back from the server (sealed there
+// with a key only the password produces).
+const accountKeysInMemory = new Map(); // userId -> private key (DER)
+
+function getAccountKeysPath() {
+  return path.join(app.getPath("userData"), "account-keys.json");
+}
+
+function readSealedAccountKeys() {
+  try {
+    const data = JSON.parse(fs.readFileSync(getAccountKeysPath(), "utf8"));
+    return data && typeof data === "object" ? data : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function rememberAccountKey(userId, privateKeyDer) {
+  if (!userId || !privateKeyDer) return;
+  accountKeysInMemory.set(userId, Buffer.from(privateKeyDer));
+  if (!loginEncryptionReady()) return;
+  try {
+    const all = readSealedAccountKeys();
+    all[userId] = safeStorage.encryptString(Buffer.from(privateKeyDer).toString("base64")).toString("base64");
+    fs.writeFileSync(getAccountKeysPath(), JSON.stringify(all), { mode: 0o600 });
+  } catch (err) {
+    logLine("account key not saved:", err?.message || err);
+  }
+}
+
+function getAccountKey(userId) {
+  if (accountKeysInMemory.has(userId)) return accountKeysInMemory.get(userId);
+  const sealed = readSealedAccountKeys()[userId];
+  if (!sealed) return null;
+  try {
+    const der = Buffer.from(safeStorage.decryptString(Buffer.from(sealed, "base64")), "base64");
+    accountKeysInMemory.set(userId, der);
+    return der;
+  } catch (_) {
+    return null;
+  }
+}
+
+function forgetAccountKey(userId) {
+  accountKeysInMemory.delete(userId);
+  try {
+    const all = readSealedAccountKeys();
+    if (!(userId in all)) return;
+    delete all[userId];
+    fs.writeFileSync(getAccountKeysPath(), JSON.stringify(all), { mode: 0o600 });
+  } catch (_) {}
 }
 
 function readAuthStore() {
@@ -1139,6 +1196,25 @@ function registerIpcHandlers(backend) {
       uploadsDir: backend.uploadsDir
     };
   });
+
+  // Login, sign-up and anything that confirms the password go through here: the
+  // password is turned into keys on this PC and never sent (electron/authClient.js)
+  const callServer = async (action, params, token) => {
+    if (backend) return backend.handleClientRequest(action, params || {}, token || null);
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await net.fetch(`${remoteServerUrl}/api/rpc`, { method: "POST", headers, body: JSON.stringify({ action, params: params || {} }) });
+    try {
+      return await res.json();
+    } catch (_) {
+      return { ok: false, error: "Resposta inválida do servidor." };
+    }
+  };
+  ipcMain.handle("ECO_AUTH_CALL", async (_e, action, params, sessionToken) => {
+    return authCall(callServer, String(action || ""), params || {}, sessionToken || null, rememberAccountKey);
+  });
+  ipcMain.handle("ECO_ACCOUNT_KEY_STATUS", (_e, userId) => ({ ready: Boolean(getAccountKey(String(userId || ""))) }));
+  ipcMain.on("ECO_ACCOUNT_KEY_FORGET", (_e, userId) => forgetAccountKey(String(userId || "")));
 
   ipcMain.handle("DISCORD_BACKEND_RPC", async (_e, action, params, sessionToken) => {
     if (!backend) return { ok: false, error: "Backend server not initialized." };

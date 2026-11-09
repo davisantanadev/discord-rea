@@ -66,6 +66,13 @@ export const NativeBridge = {
   // Raw call with an explicit token and no session side effects (used to probe
   // saved accounts' sessions without signing the current one out)
   async rpcAs(token, action, params = {}) {
+    // Anything carrying a password is handed to the app's main process, which
+    // sends the server a key made from it instead (end-to-end encryption)
+    const carriesPassword =
+      ["login", "AUTH_LOGIN", "register", "AUTH_REGISTER"].includes(action) || (params && "currentPassword" in params);
+    if (carriesPassword && this.isElectron() && window.DiscordNative.auth?.call) {
+      return window.DiscordNative.auth.call(action, params, token);
+    }
     // Local backend: Electron IPC. Hosted server (remote): HTTPS below.
     if (this.isElectron() && window.DiscordNative.backend?.rpc && !this.getBackendInfo().remote) {
       return window.DiscordNative.backend.rpc(action, params, token);
