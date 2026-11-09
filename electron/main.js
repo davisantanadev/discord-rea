@@ -24,6 +24,8 @@ const fs = require("fs");
 const { execFile } = require("child_process");
 const { DiscordBackendServer } = require("./backendServer");
 const { authCall } = require("./authClient");
+const { E2eClient } = require("./e2eClient");
+const e2eCrypto = require("./e2eCrypto");
 const { registerScreenCaptureHandlers } = require("./screenCapture");
 const { loadAppConfig } = require("./appConfig");
 const { startGameDetector } = require("./gameDetector");
@@ -1214,7 +1216,41 @@ function registerIpcHandlers(backend) {
     return authCall(callServer, String(action || ""), params || {}, sessionToken || null, rememberAccountKey, getAccountKey);
   });
   ipcMain.handle("ECO_ACCOUNT_KEY_STATUS", (_e, userId) => ({ ready: Boolean(getAccountKey(String(userId || ""))) }));
-  ipcMain.on("ECO_ACCOUNT_KEY_FORGET", (_e, userId) => forgetAccountKey(String(userId || "")));
+  // End-to-end conversations: keys are opened and used only here, never in the page
+  const e2e = new E2eClient({ callServer, getMyKey: getAccountKey });
+  ipcMain.on("ECO_ACCOUNT_KEY_FORGET", (_e, userId) => {
+    forgetAccountKey(String(userId || ""));
+    e2e.forget(String(userId || ""));
+  });
+  ipcMain.handle("ECO_E2E_CALL", async (_e, method, args = [], sessionToken = null) => {
+    try {
+      const [a, b, c2] = Array.isArray(args) ? args : [];
+      switch (method) {
+        case "status":
+          return { ok: true, accountKey: Boolean(getAccountKey(String(a || ""))) };
+        case "prepare": {
+          const r = await e2e.currentKey(String(a), String(b), sessionToken);
+          return { ok: r.ok, reason: r.reason, epoch: r.epoch, protected: Boolean(r.protected) };
+        }
+        case "encrypt":
+          return await e2e.encrypt(String(a), String(b), c2, sessionToken);
+        case "decryptMany":
+          return await e2e.decryptMany(String(a), String(b), c2, sessionToken);
+        case "reshare":
+          return { ok: true, shared: await e2e.reshare(String(a), String(b), sessionToken) };
+        case "encryptFile": {
+          const r = e2eCrypto.encryptFile(Buffer.from(String(a || ""), "base64"));
+          return { ok: true, sealed: r.sealed.toString("base64"), key: r.key };
+        }
+        case "decryptFile":
+          return { ok: true, data: e2eCrypto.decryptFile(Buffer.from(String(a || ""), "base64"), String(b || "")).toString("base64") };
+        default:
+          return { ok: false, error: "Ação desconhecida." };
+      }
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
 
   ipcMain.handle("DISCORD_BACKEND_RPC", async (_e, action, params, sessionToken) => {
     if (!backend) return { ok: false, error: "Backend server not initialized." };

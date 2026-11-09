@@ -24,7 +24,7 @@ function isUnknownAction(res) {
 }
 
 function needsPassword(action, params) {
-  return ["login", "AUTH_LOGIN", "register", "AUTH_REGISTER", "resetPassword"].includes(action) || (params && "currentPassword" in params);
+  return ["login", "AUTH_LOGIN", "register", "AUTH_REGISTER", "resetPassword", "unlockKeys"].includes(action) || (params && "currentPassword" in params);
 }
 
 async function login(callServer, params, token, onKeys) {
@@ -132,8 +132,32 @@ async function resetPassword(callServer, params, onKeys, getLocalKey) {
   return res?.ok ? { ...res, keysKept: Boolean(localKey) } : res;
 }
 
+// A PC signed in from before end-to-end encryption (saved session, password
+// never typed since): one password confirmation brings the account's key here
+async function unlockKeys(callServer, params, token, onKeys) {
+  const password = String(params.password || "");
+  if (!password) return { ok: false, error: "Digite sua senha." };
+  const kdf = await callServer("getMyKdf", {}, token);
+  if (!kdf?.ok) return kdf;
+  if (kdf.mode !== "e2e") {
+    const { material, privateKeyDer } = await buildAccountMaterial(password);
+    const migrated = await callServer("migrateAuth", { currentPassword: password, ...material }, token);
+    if (!migrated?.ok) return migrated;
+    onKeys(migrated.userId, privateKeyDer);
+    return { ok: true };
+  }
+  const keys = await deriveKeys(password, kdf.salt, kdf.kdf);
+  try {
+    onKeys(kdf.userId, openBundle(kdf.keyBundle, keys.encKey));
+  } catch (_) {
+    return { ok: false, error: "Senha incorreta." };
+  }
+  return { ok: true };
+}
+
 async function authCall(callServer, action, params = {}, token = null, onKeys = () => {}, getLocalKey = () => null) {
   try {
+    if (action === "unlockKeys") return await unlockKeys(callServer, params, token, onKeys);
     if (action === "resetPassword") return await resetPassword(callServer, params, onKeys, getLocalKey);
     if (action === "login" || action === "AUTH_LOGIN") return await login(callServer, params, token, onKeys);
     if (action === "register" || action === "AUTH_REGISTER") return await register(callServer, params, token, onKeys);

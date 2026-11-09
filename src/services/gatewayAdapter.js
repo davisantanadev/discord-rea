@@ -56,6 +56,12 @@ export const NativeBridge = {
     }
   },
 
+  // End-to-end encryption, done in the app's main process (null outside the app)
+  async e2e(method, ...args) {
+    if (!this.isElectron() || !window.DiscordNative.e2e?.call) return null;
+    return window.DiscordNative.e2e.call(method, args, this.sessionToken);
+  },
+
   // Session token of the logged-in account; sent with every RPC and the event stream
   sessionToken: null,
 
@@ -69,7 +75,7 @@ export const NativeBridge = {
     // Anything carrying a password is handed to the app's main process, which
     // sends the server a key made from it instead (end-to-end encryption)
     const carriesPassword =
-      ["login", "AUTH_LOGIN", "register", "AUTH_REGISTER", "resetPassword"].includes(action) || (params && "currentPassword" in params);
+      ["login", "AUTH_LOGIN", "register", "AUTH_REGISTER", "resetPassword", "unlockKeys"].includes(action) || (params && "currentPassword" in params);
     if (carriesPassword && this.isElectron() && window.DiscordNative.auth?.call) {
       return window.DiscordNative.auth.call(action, params, token);
     }

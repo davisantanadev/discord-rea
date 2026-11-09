@@ -3,6 +3,17 @@
 // o que mudou no código. Ao publicar uma versão nova, acrescente a entrada aqui.
 export const CHANGELOG = [
   {
+    version: "1.2.33",
+    date: "2026-11-09",
+    title: "Mensagens diretas protegidas de ponta a ponta",
+    items: [
+      "Mensagens, fotos e arquivos das conversas diretas agora são cifrados no seu PC: só você e a outra pessoa conseguem ler. O cadeado verde no topo da conversa mostra quando ela está protegida.",
+      "Tudo acontece sozinho: não precisa verificar nada nem guardar chaves.",
+      "Quem entrou antes desta atualização e continua logado confirma a senha uma única vez, num aviso dentro da conversa.",
+      "Baixar meus dados também abre as mensagens protegidas no seu PC."
+    ]
+  },
+  {
     version: "1.2.32",
     date: "2026-11-09",
     title: "Login mais seguro",

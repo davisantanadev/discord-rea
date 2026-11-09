@@ -107,6 +107,10 @@ const DiscordNative = {
     keyStatus: (userId) => ipcRenderer.invoke("ECO_ACCOUNT_KEY_STATUS", userId),
     forgetKey: (userId) => ipcRenderer.send("ECO_ACCOUNT_KEY_FORGET", userId)
   },
+  // End-to-end conversations (keys stay in the main process)
+  e2e: {
+    call: (method, args, sessionToken) => ipcRenderer.invoke("ECO_E2E_CALL", method, args, sessionToken)
+  },
   hotkeys: {
     getMuteHotkey: () => ipcRenderer.sendSync("DISCORD_MUTE_HOTKEY_GET_SYNC"),
     setMuteHotkey: (accelerator) => ipcRenderer.sendSync("DISCORD_MUTE_HOTKEY_SET_SYNC", accelerator)

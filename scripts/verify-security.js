@@ -452,6 +452,109 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     server.handleClientRequest = original;
   }
 
+  // ---- End-to-end DMs ------------------------------------------------------------
+  {
+    server.authAttempts.clear();
+    const { E2eClient } = require("../electron/e2eClient");
+    const raw = (a, p, tk) => rawRpc(port, a, p, tk);
+    // Each "PC" keeps its own private keys, like the app's main process
+    const pcKeys = { a: new Map(), b: new Map(), b2: new Map(), c: new Map() };
+    const signUp = async (pc, name, password) => {
+      const res = await authCall(raw, "register", { email: `${name}@teste.dev`, username: name, displayName: name, password, acceptPolicy: true, adultConfirmed: true }, null, (id, der) => pcKeys[pc].set(id, der));
+      return res;
+    };
+    const tag = crypto.randomBytes(3).toString("hex");
+    const A = await signUp("a", `ana_${tag}`, "AnaSenha2026x");
+    const B = await signUp("b", `bia_${tag}`, "BiaSenha2026x");
+    const C = await signUp("c", `caio_${tag}`, "CaioSenha2026x");
+    const befriend = (x, y) =>
+      server.db
+        .prepare(`INSERT INTO friendships (id, requester_id, addressee_id, status, created_at, updated_at) VALUES (?, ?, ?, 'accepted', ?, ?)`)
+        .run("f_" + crypto.randomBytes(4).toString("hex"), x, y, Date.now(), Date.now());
+    befriend(A.user.id, B.user.id);
+    const dm = await rawRpc(port, "openOrCreateDm", { targetUserId: B.user.id }, A.sessionToken);
+    const dmId = dm.dmId;
+    const pcA = new E2eClient({ callServer: raw, getMyKey: (id) => pcKeys.a.get(id) || null });
+    const pcB = new E2eClient({ callServer: raw, getMyKey: (id) => pcKeys.b.get(id) || null });
+
+    const secret = "segredo de ponta a ponta " + crypto.randomBytes(4).toString("hex");
+    const sealedA = await pcA.encrypt(A.user.id, dmId, { v: 1, t: secret }, A.sessionToken);
+    check("Primeira mensagem protegida cria a chave da DM sozinha", sealedA.ok && sealedA.epoch === 1 && String(sealedA.content).startsWith("e2e1:1:"), sealedA.reason || "");
+    const sent = await rawRpc(port, "sendMessage", { channelId: dmId, content: sealedA.content }, A.sessionToken);
+    check("Mensagem cifrada é aceita na DM", sent.ok, sent.error || "");
+    const dbFile = fs.readdirSync(server.dataDir).filter((f) => f.endsWith(".sqlite") || f.endsWith(".sqlite-wal"));
+    const onDisk = dbFile.map((f) => fs.readFileSync(path.join(server.dataDir, f)).toString("latin1")).join("");
+    const stored = server.sealer.open(server.db.prepare(`SELECT content FROM messages WHERE id = ?`).get(sent.message?.id || "")?.content);
+    check("Nem o servidor abrindo a própria criptografia vê o texto", String(stored).startsWith("e2e1:") && !String(stored).includes(secret) && !onDisk.includes(secret));
+    const opened = await pcB.decryptMany(B.user.id, dmId, [{ id: "x", content: sent.message.content }], B.sessionToken);
+    check("A outra pessoa abre a mensagem no PC dela", opened[0]?.envelope?.t === secret);
+    const outsider = new E2eClient({ callServer: raw, getMyKey: (id) => pcKeys.c.get(id) || null });
+    const outsiderTry = await outsider.decryptMany(C.user.id, dmId, [{ id: "x", content: sent.message.content }], C.sessionToken);
+    check("Quem não está na DM não abre", Boolean(outsiderTry[0]?.locked));
+    const infoC = await rawRpc(port, "getChannelKeyInfo", { channelId: dmId }, C.sessionToken);
+    check("Quem não está na DM não recebe as chaves dela", !infoC.ok && infoC.status === 403);
+
+    const plain = await rawRpc(port, "sendMessage", { channelId: dmId, content: "texto em claro" }, B.sessionToken);
+    check("DM protegida recusa texto em claro (app antigo)", !plain.ok && plain.code === "UPDATE_REQUIRED");
+    const poll = await rawRpc(port, "sendMessage", { channelId: dmId, content: sealedA.content, poll: { question: "q?", options: ["a", "b"] } }, A.sessionToken);
+    check("DM protegida recusa enquete (ainda não é cifrada)", !poll.ok);
+    const plainEdit = await rawRpc(port, "editMessage", { messageId: sent.message.id, newContent: "editada em claro" }, A.sessionToken);
+    check("Edição em claro numa DM protegida é recusada", !plainEdit.ok);
+    const plainReply = await rawRpc(port, "sendThreadReply", { parentMessageId: sent.message.id, content: "resposta em claro" }, B.sessionToken);
+    check("Resposta em tópico em claro numa DM protegida é recusada", !plainReply.ok);
+    const plainFile = await rawRpc(port, "sendMessage", { channelId: dmId, content: sealedA.content, attachment: { name: "x.png", url: "/uploads/x.png", isImage: true } }, A.sessionToken);
+    check("Arquivo sem cifra numa DM protegida é recusado", !plainFile.ok);
+
+    const again = await rawRpc(port, "createChannelKey", { channelId: dmId, epoch: 1, keys: [] }, B.sessionToken);
+    check("Ninguém troca a chave da DM por cima (conflito de época)", !again.ok && again.code === "EPOCH_CONFLICT");
+    const before = server.db.prepare(`SELECT wrapped FROM channel_keys WHERE channel_id = ? AND user_id = ?`).get(dmId, B.user.id).wrapped;
+    const bInfo = await rawRpc(port, "getChannelKeyInfo", { channelId: dmId }, A.sessionToken);
+    const bPub = bInfo.members.find((m) => m.userId === B.user.id);
+    const e2eCrypto = require("../electron/e2eCrypto");
+    const fake = e2eCrypto.wrapChannelKey(e2eCrypto.newChannelKey(), bPub.publicKey, dmId, 1);
+    const overwrite = await rawRpc(port, "shareChannelKey", { channelId: dmId, epoch: 1, targetUserId: B.user.id, wrapped: fake, forKey: bPub.forKey }, A.sessionToken);
+    const after = server.db.prepare(`SELECT wrapped FROM channel_keys WHERE channel_id = ? AND user_id = ?`).get(dmId, B.user.id).wrapped;
+    check("Uma cópia válida da chave nunca é substituída", overwrite.ok && overwrite.already === true && before === after);
+
+    // Bia forgets her password on another PC (no key there): new keys; Ana's PC re-shares by itself
+    process.env.ECO_DEV_RESET_CODES = "1";
+    const req = await rawRpc(port, "requestPasswordReset", { email: `bia_${tag}@teste.dev` });
+    const reset = await authCall(raw, "resetPassword", { email: `bia_${tag}@teste.dev`, code: req.devCode, newPassword: "BiaNova2026x" }, null, (id, der) => pcKeys.b2.set(id, der), () => null);
+    delete process.env.ECO_DEV_RESET_CODES;
+    const pcB2 = new E2eClient({ callServer: raw, getMyKey: (id) => pcKeys.b2.get(id) || null });
+    const lockedNow = await pcB2.decryptMany(B.user.id, dmId, [{ id: "x", content: sent.message.content }], reset.sessionToken);
+    check("Com chaves novas, a mensagem antiga fica trancada até alguém repassar", reset.ok && Boolean(lockedNow[0]?.locked), reset.error || "");
+    const reshared = await pcA.reshare(A.user.id, dmId, A.sessionToken);
+    const pcB3 = new E2eClient({ callServer: raw, getMyKey: (id) => pcKeys.b2.get(id) || null });
+    const backAgain = await pcB3.decryptMany(B.user.id, dmId, [{ id: "x", content: sent.message.content }], reset.sessionToken);
+    check("O PC da outra pessoa repassa a chave sozinho e o histórico volta", reshared === 1 && backAgain[0]?.envelope?.t === secret);
+
+    // Someone without keys yet (account from before): the DM stays as it was
+    befriend(A.user.id, C.user.id);
+    const legacyId = "u_lg" + tag;
+    const s3 = crypto.randomBytes(16).toString("hex");
+    server.db
+      .prepare(
+        `INSERT INTO users (id, email, username, password_hash, display_name, created_at, updated_at, version, email_verified, policy_version_accepted, adult_confirmed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, '1.0', 1)`
+      )
+      .run(legacyId, `${legacyId}@teste.dev`, legacyId, `scrypt$${s3}$${crypto.scryptSync("Velha2026x", s3, 64).toString("hex")}`, "Velha", "01 Jan 2026", Date.now());
+    befriend(A.user.id, legacyId);
+    const dmLegacy = await rawRpc(port, "openOrCreateDm", { targetUserId: legacyId }, A.sessionToken);
+    const tryLegacy = await pcA.encrypt(A.user.id, dmLegacy.dmId, { v: 1, t: "oi" }, A.sessionToken);
+    const plainOk = await rawRpc(port, "sendMessage", { channelId: dmLegacy.dmId, content: "oi em claro" }, A.sessionToken);
+    check("Com quem ainda não tem chaves, a DM continua funcionando como antes", !tryLegacy.ok && tryLegacy.reason === "MEMBER_WITHOUT_KEYS" && plainOk.ok);
+
+    // Encrypted files: opaque bytes, never shown inline by the server
+    const blob = crypto.randomBytes(300).toString("base64");
+    const up = await rawRpc(port, "uploadMedia", { fileName: "arquivo.bin", mimeType: "application/octet-stream", base64Data: blob, purpose: "e2e" }, A.sessionToken);
+    const served = up.ok ? await request(port, "GET", new URL(up.url).pathname + new URL(up.url).search) : null;
+    check(
+      "Arquivo cifrado é aceito e servido como download opaco",
+      up.ok && served && served.status === 200 && /octet-stream/.test(served.headers["content-type"] || "") && /attachment/.test(served.headers["content-disposition"] || "")
+    );
+  }
+
   // ---- Calls: nobody stays in a call as a ghost ----------------------------------
   const voiceCh = server.db.prepare(`SELECT id FROM channels WHERE guild_id = ? AND type = 'voice' LIMIT 1`).get(guildId);
   const joinedCall = await rpc(port, "joinVoiceChannel", { guildId, channelId: voiceCh?.id }, tokenPeer);

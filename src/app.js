@@ -1731,12 +1731,49 @@ function attachmentMediaKind(att) {
   return null;
 }
 
+// Encrypted files are downloaded, opened in the app's main process and shown
+// from memory (blob: URL); the server's copy is unreadable bytes
+const e2eFileCache = new Map(); // server url -> { blobUrl } | { pending } | { failed }
+
+async function openE2eFile(att) {
+  const key = att.url;
+  if (!key || e2eFileCache.has(key)) return;
+  e2eFileCache.set(key, { pending: true });
+  try {
+    const res = await fetch(att.url);
+    if (!res.ok) throw new Error(String(res.status));
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    const opened = await NativeBridge.e2e("decryptFile", btoa(bin), att.e2eKey);
+    if (!opened?.ok) throw new Error("decrypt");
+    const raw = atob(opened.data);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    e2eFileCache.set(key, { blobUrl: URL.createObjectURL(new Blob([out], { type: att.mimeType || "application/octet-stream" })) });
+  } catch (_) {
+    e2eFileCache.set(key, { failed: true });
+  }
+  renderApp();
+}
+
 function renderAttachment(att) {
   if (!att) return "";
+  if (att.e2eKey) {
+    const cached = e2eFileCache.get(att.url);
+    if (!cached || cached.pending) {
+      if (!cached) queueMicrotask(() => openE2eFile(att));
+      return `<div class="message-attachment-card"><div class="message-file-box e2e-file-pending">${Icons.lock}<span class="message-file-name">Abrindo arquivo protegido…</span></div></div>`;
+    }
+    if (cached.failed) {
+      return `<div class="message-attachment-card"><div class="message-file-box">${Icons.lock}<span class="message-file-name">Não foi possível abrir o arquivo protegido.</span></div></div>`;
+    }
+    att = { ...att, url: cached.blobUrl, e2eKey: null };
+  }
   const url = att.url || att.dataUrl || "";
   const mediaKind = url && !att.isImage ? attachmentMediaKind(att) : null;
   if (mediaKind) {
-    const saveBtn = `<button type="button" class="message-file-download-btn" data-action="download-file" data-url="${escapeHtml(url)}" title="Baixar ${escapeHtml(att.name)}" data-testid="attachment-download">${Icons.download}</button>`;
+    const saveBtn = `<button type="button" class="message-file-download-btn" data-action="download-file" data-url="${escapeHtml(url)}" data-name="${escapeHtml(att.name)}" title="Baixar ${escapeHtml(att.name)}" data-testid="attachment-download">${Icons.download}</button>`;
     return `
       <div class="message-attachment-card media ${mediaKind}">
         <div class="message-media-head">
@@ -1757,7 +1794,7 @@ function renderAttachment(att) {
         <img class="message-attachment-img" src="${escapeHtml(url)}" alt="${escapeHtml(att.name)}" loading="lazy" decoding="async"
           data-action="open-media-viewer" data-url="${escapeHtml(url)}" data-name="${escapeHtml(att.name)}" title="Clique para ampliar" />
         ${att.spoiler ? `<button type="button" class="spoiler-cover" data-action="reveal-spoiler">SPOILER</button>` : ""}
-        <button type="button" class="attachment-save-btn" data-action="download-file" data-url="${escapeHtml(url)}" title="Salvar imagem" aria-label="Salvar imagem">${Icons.download}</button>
+        <button type="button" class="attachment-save-btn" data-action="download-file" data-url="${escapeHtml(url)}" data-name="${escapeHtml(att.name)}" title="Salvar imagem" aria-label="Salvar imagem">${Icons.download}</button>
       </div>`;
   }
   const inner = `
@@ -1770,7 +1807,7 @@ function renderAttachment(att) {
   `;
   return `<div class="message-attachment-card">${
     url
-      ? `<button type="button" class="message-file-box" data-action="download-file" data-url="${escapeHtml(url)}" title="Salvar ${escapeHtml(att.name)}">${inner}</button>`
+      ? `<button type="button" class="message-file-box" data-action="download-file" data-url="${escapeHtml(url)}" data-name="${escapeHtml(att.name)}" title="Salvar ${escapeHtml(att.name)}">${inner}</button>`
       : `<div class="message-file-box">${inner}</div>`
   }</div>`;
 }
@@ -2781,6 +2818,11 @@ function renderChatStage(state) {
           }
           <span class="stage-title" data-testid="active-channel-title">${escapeHtml(channel.name)}</span>
           ${
+            isDm && (state.dms.find((d) => d.id === channel.id)?.e2eEpoch || 0) > 0
+              ? `<span class="dm-e2e-badge" title="Mensagens e arquivos protegidos de ponta a ponta: só vocês dois conseguem ler" data-testid="dm-e2e-badge">${Icons.lock}</span>`
+              : ""
+          }
+          ${
             channel.topic
               ? `<div class="stage-divider"></div>
                  <span class="stage-topic" title="${escapeHtml(channel.topic)}">${escapeHtml(channel.topic)}</span>`
@@ -2859,6 +2901,7 @@ function renderChatStage(state) {
           </button>
 
           <div class="composer-area">
+            ${isDm ? renderE2eUnlockNotice(state) : ""}
             ${stagedHtml}
             ${bannerHtml}
             <form id="message-composer-form" class="composer-box ${bannerHtml ? "has-banner" : ""}">
@@ -6303,10 +6346,50 @@ async function loadScreenSources() {
 
 // Uploads a file chosen from a "+" menu: images become inline pictures, the
 // rest a downloadable file card. Returns the staged attachment or null.
-async function stageChatFile(file) {
+// A PC signed in from before end-to-end encryption: one password confirmation
+// brings the account's key here (only shown when this PC doesn't have it)
+function renderE2eUnlockNotice(state) {
+  if (state.e2eAccountReady !== false) return "";
+  const n = uiState.e2eUnlock || {};
+  return `
+    <form id="e2e-unlock-form" class="e2e-unlock" data-testid="e2e-unlock-form">
+      <span class="e2e-unlock-icon">${Icons.lock}</span>
+      <div class="e2e-unlock-text">
+        <strong>Proteja suas conversas</strong>
+        <span>Confirme sua senha uma única vez neste aparelho para ler e enviar mensagens protegidas de ponta a ponta.</span>
+        ${n.error ? `<span class="form-error">${escapeHtml(n.error)}</span>` : ""}
+      </div>
+      <input class="form-input" type="password" name="password" autocomplete="current-password" placeholder="Sua senha" required />
+      <button type="submit" class="btn btn-primary" ${n.busy ? "disabled" : ""}>${n.busy ? "Confirmando…" : "Confirmar"}</button>
+    </form>`;
+}
+
+// The chat a file is being attached to (the open DM/channel, or the call's chat)
+function activeChatChannelId(forCall = false) {
+  const st = store.getState();
+  if (forCall) return st.navigation.callViewChannelId || st.voice.connectedChannelId || null;
+  return st.navigation.view === "home" ? st.navigation.activeDmId : st.navigation.activeChannelId;
+}
+
+async function stageChatFile(file, channelId = activeChatChannelId()) {
   const isImage = file.type.startsWith("image/");
   const sizeLabel = file.size >= 1024 * 1024 ? `${(file.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
   const base64Data = await readFileAsBase64(file);
+  // Protected conversation: the file is encrypted on this PC; the server only
+  // stores bytes it can't read (name, type and key go inside the message)
+  if (channelId && (await store.prepareE2eChannel(channelId)).ok) {
+    const sealed = await NativeBridge.e2e("encryptFile", base64Data);
+    if (!sealed?.ok) {
+      showToast("Não foi possível proteger o arquivo.");
+      return null;
+    }
+    const upE2e = await store.uploadMedia({ fileName: "arquivo.bin", mimeType: "application/octet-stream", base64Data: sealed.sealed, kind: "e2e" });
+    if (!upE2e.ok) {
+      showToast(upE2e.error || "Não foi possível enviar o arquivo.");
+      return null;
+    }
+    return { name: file.name, size: sizeLabel, isImage, url: upE2e.url, mimeType: file.type, e2e: true, e2eKey: sealed.key };
+  }
   const up = await store.uploadMedia({ fileName: file.name, mimeType: file.type, base64Data, kind: isImage ? "attachment" : "file" });
   if (!up.ok) {
     showToast(up.error || "Não foi possível enviar o arquivo.");
@@ -6338,6 +6421,20 @@ function bindFormEvents() {
       } else {
         showToast(`Bem-vindo(a), @${res.user.username}!`);
       }
+    });
+  }
+
+  const e2eUnlockForm = document.getElementById("e2e-unlock-form");
+  if (e2eUnlockForm) {
+    e2eUnlockForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const password = new FormData(e2eUnlockForm).get("password");
+      uiState.e2eUnlock = { busy: true };
+      renderApp();
+      const res = await store.unlockE2eKeys(password);
+      uiState.e2eUnlock = res.ok ? null : { error: res.error || "Não foi possível confirmar." };
+      if (res.ok) showToast("Pronto! Suas conversas agora são protegidas de ponta a ponta.");
+      renderApp();
     });
   }
 
@@ -6572,7 +6669,7 @@ function bindFormEvents() {
       e.preventDefault();
       const named = file.name && file.name !== "image.png" ? file : new File([file], `imagem-colada-${Date.now()}.png`, { type: file.type || "image/png" });
       showToast("Anexando...");
-      const staged = await stageChatFile(named);
+      const staged = await stageChatFile(named, activeChatChannelId(key === "callStagedAttachment"));
       if (!staged) return;
       uiState[key] = staged;
       renderApp();
@@ -7476,7 +7573,7 @@ function bindFormEvents() {
       const file = callFileInput.files?.[0];
       uiState.composerMenu = null;
       if (!file) return renderApp();
-      const staged = await stageChatFile(file);
+      const staged = await stageChatFile(file, activeChatChannelId(true));
       if (staged) uiState.callStagedAttachment = staged;
       renderApp();
       document.querySelector("#call-chat-form input[name=message]")?.focus();
@@ -8710,6 +8807,14 @@ async function handleGlobalClick(e) {
     case "download-file": {
       e.stopPropagation();
       const url = btn.getAttribute("data-url");
+      if (url && url.startsWith("blob:")) {
+        // An opened protected file: save it under its real name
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = btn.getAttribute("data-name") || "arquivo";
+        a.click();
+        break;
+      }
       if (window.DiscordNative?.settings?.downloadUrl) window.DiscordNative.settings.downloadUrl(url);
       else window.open(url, "_blank");
       break;

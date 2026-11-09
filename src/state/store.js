@@ -249,6 +249,10 @@ function createEmptyState() {
   };
 }
 
+// End-to-end encrypted text as it travels and is stored ("e2e1:<epoch>:...")
+const isSealed = (v) => typeof v === "string" && v.startsWith("e2e1:");
+const E2E_LOCKED_TEXT = "🔒 Mensagem protegida que este aparelho ainda não consegue abrir.";
+
 class Store {
   constructor() {
     this.gifRequestSeq = 0;
@@ -355,9 +359,25 @@ class Store {
     if (this.unsubscribeEvents) {
       this.unsubscribeEvents();
     }
-    this.unsubscribeEvents = NativeBridge.connectEventStream((packet) => {
+    const onEvent = (packet) => {
       if (!packet || !packet.event) return;
       const { event, payload } = packet;
+
+      // Encrypted messages are opened (in the app's main process) before anything else sees them
+      if ((event === "MESSAGE_CREATED" || event === "MESSAGE_UPDATED") && payload?.message && !packet.decrypted && this.needsDecrypt([payload.message])) {
+        this.decryptIncoming(payload.channelId, [payload.message]).finally(() => onEvent({ ...packet, decrypted: true }));
+        return;
+      }
+      // Someone got new keys: this PC hands them the conversations we share
+      if (event === "USER_KEYS_CHANGED" && payload?.userId) {
+        if (payload.userId !== this.state.auth.currentUserId) this.reshareWith(payload.userId);
+        return;
+      }
+      // A conversation became protected, or this account received its key
+      if (event === "CHANNEL_E2E_UPDATED" && payload?.channelId) {
+        this.onChannelE2eUpdated(payload.channelId, payload.epoch);
+        return;
+      }
 
       if (event === "SCREEN_SHARE_FRAME") return; // older clients; video now goes over WebRTC
 
@@ -483,7 +503,167 @@ class Store {
 
       // For structural state changes (friendships, username/profile updates, guilds, voice)
       this.requestSync();
-    });
+    };
+    this.unsubscribeEvents = NativeBridge.connectEventStream(onEvent);
+  }
+
+  // ==========================================================================
+  // End-to-end conversations (DMs). Encryption happens in the app's main
+  // process; here messages are opened as they arrive and sealed as they leave.
+  // ==========================================================================
+  needsDecrypt(messages) {
+    return (messages || []).some((m) => isSealed(m?.content) || (m?.replies || []).some((r) => isSealed(r?.content)));
+  }
+
+  async decryptIncoming(channelId, messages) {
+    const items = [];
+    for (const m of messages || []) {
+      if (!m) continue;
+      if (isSealed(m.content)) items.push({ id: m.id, content: m.content });
+      for (const r of m.replies || []) if (isSealed(r.content)) items.push({ id: `${m.id}::${r.id}`, content: r.content });
+    }
+    if (!items.length) return;
+    const res = await NativeBridge.e2e("decryptMany", this.state.auth.currentUserId, channelId, items).catch(() => null);
+    const byId = new Map((Array.isArray(res) ? res : []).map((r) => [r.id, r]));
+    for (const m of messages || []) {
+      if (!m) continue;
+      if (isSealed(m.content)) {
+        const r = byId.get(m.id);
+        m.e2e = true;
+        if (r?.envelope) {
+          m.content = String(r.envelope.t || "");
+          m.e2eLocked = false;
+          delete m.e2eCipher;
+          const a = r.envelope.a;
+          if (a && typeof a === "object") {
+            m.attachment = {
+              name: String(a.name || "arquivo"),
+              size: String(a.size || ""),
+              isImage: Boolean(a.isImage),
+              isGif: Boolean(a.isGif),
+              mimeType: String(a.mimeType || ""),
+              spoiler: Boolean(a.spoiler),
+              url: m.attachment?.url || "",
+              e2eFile: true,
+              e2eKey: String(a.key || "")
+            };
+          }
+        } else {
+          m.e2eCipher = m.content;
+          m.content = E2E_LOCKED_TEXT;
+          m.e2eLocked = true;
+          if (m.attachment?.e2e) m.attachment = null;
+        }
+      }
+      for (const reply of m.replies || []) {
+        if (!isSealed(reply.content)) continue;
+        const r = byId.get(`${m.id}::${reply.id}`);
+        reply.e2e = true;
+        if (r?.envelope) reply.content = String(r.envelope.t || "");
+        else {
+          reply.e2eCipher = reply.content;
+          reply.content = E2E_LOCKED_TEXT;
+          reply.e2eLocked = true;
+        }
+      }
+    }
+  }
+
+  // Messages this PC couldn't open yet (key arrived since): try again
+  async retryLockedMessages(channelId = null) {
+    const channels = channelId ? [channelId] : Object.keys(this.state.messages);
+    let changed = false;
+    for (const ch of channels) {
+      const list = this.state.messages[ch] || [];
+      const locked = list.filter((m) => m.e2eLocked || (m.replies || []).some((r) => r.e2eLocked));
+      if (!locked.length) continue;
+      for (const m of locked) {
+        if (m.e2eLocked && m.e2eCipher) m.content = m.e2eCipher;
+        for (const r of m.replies || []) if (r.e2eLocked && r.e2eCipher) r.content = r.e2eCipher;
+      }
+      await this.decryptIncoming(ch, locked);
+      changed = true;
+    }
+    if (changed) this.notify({ skipPersist: true });
+  }
+
+  dmById(channelId) {
+    return this.state.dms.find((d) => d.id === channelId) || null;
+  }
+
+  // { ok, content } sealed for this conversation; { ok:false, blocking:true }
+  // when it is protected but this PC can't seal for it (never sent in clear);
+  // { ok:false } when it isn't protected and can't be yet (sent as before)
+  async sealForChannel(channelId, envelope) {
+    const dm = this.dmById(channelId);
+    if (!dm) return { ok: false };
+    const res = await NativeBridge.e2e("encrypt", this.state.auth.currentUserId, channelId, envelope).catch(() => null);
+    if (res?.ok) {
+      if (dm.e2eEpoch !== res.epoch) {
+        dm.e2eEpoch = res.epoch;
+        this.notify({ skipPersist: true });
+      }
+      return { ok: true, content: res.content };
+    }
+    if (dm.e2eEpoch > 0 || res?.protected) {
+      const noKey = res?.reason === "NO_ACCOUNT_KEY" || this.state.e2eAccountReady === false;
+      return {
+        ok: false,
+        blocking: true,
+        error: noKey
+          ? "Esta conversa é protegida de ponta a ponta. Confirme sua senha no aviso acima da caixa de mensagem para continuar."
+          : "Este aparelho ainda está recebendo a chave desta conversa. Tente de novo em instantes."
+      };
+    }
+    return { ok: false };
+  }
+
+  // Whether files sent here should be encrypted (creates the conversation's key if needed)
+  async prepareE2eChannel(channelId) {
+    if (!this.dmById(channelId)) return { ok: false };
+    const res = await NativeBridge.e2e("prepare", this.state.auth.currentUserId, channelId).catch(() => null);
+    return res || { ok: false };
+  }
+
+  async refreshE2eStatus() {
+    const res = await NativeBridge.e2e("status", this.state.auth.currentUserId).catch(() => null);
+    const ready = res ? Boolean(res.accountKey) : null;
+    if (this.state.e2eAccountReady !== ready) {
+      this.state.e2eAccountReady = ready;
+      this.notify({ skipPersist: true });
+    }
+    return ready;
+  }
+
+  // One password confirmation on a PC signed in from before
+  async unlockE2eKeys(password) {
+    const res = await NativeBridge.rpc("unlockKeys", { password });
+    if (!res.ok) return res;
+    this.state.e2eAccountReady = true;
+    await this.retryLockedMessages();
+    this.reshareAll();
+    this.notify({ skipPersist: true });
+    return res;
+  }
+
+  async reshareWith(userId) {
+    for (const dm of this.state.dms) {
+      if (dm.userId === userId && dm.e2eEpoch > 0) await NativeBridge.e2e("reshare", this.state.auth.currentUserId, dm.id).catch(() => null);
+    }
+  }
+
+  // After loading: hand missing copies of protected conversations to whoever needs them
+  async reshareAll() {
+    if (!this.state.e2eAccountReady) return;
+    for (const dm of this.state.dms) {
+      if (dm.e2eEpoch > 0) await NativeBridge.e2e("reshare", this.state.auth.currentUserId, dm.id).catch(() => null);
+    }
+  }
+
+  onChannelE2eUpdated(channelId, epoch) {
+    const dm = this.dmById(channelId);
+    if (dm && epoch) dm.e2eEpoch = epoch;
+    this.retryLockedMessages(channelId).then(() => this.notify({ skipPersist: true }));
   }
 
   // Server events arrive in bursts (someone joins a call: room update, presence,
@@ -529,6 +709,10 @@ class Store {
     this.state.discoverableGuilds = snap.discoverableGuilds || [];
     if (snap.appConfig) this.state.appConfig = snap.appConfig;
     this.state.messages = snap.messages || {};
+    await Promise.all(Object.entries(this.state.messages).map(([ch, list]) => (this.needsDecrypt(list) ? this.decryptIncoming(ch, list) : null)));
+    if (this.state.e2eAccountReady === undefined || this.state.e2eAccountReady === null) {
+      this.refreshE2eStatus().then(() => this.reshareAll());
+    }
     this.state.settings = {
       ...this.state.settings,
       ...(snap.settings || {}),
@@ -884,8 +1068,31 @@ class Store {
     return res;
   }
 
+  // The server can't read protected conversations: this PC opens them before saving
   async exportMyData() {
-    return NativeBridge.rpc("exportMyData", {});
+    const res = await NativeBridge.rpc("exportMyData", {});
+    if (!res?.ok || !res.data) return res;
+    const groups = new Map();
+    for (const list of [res.data.messages || [], res.data.threadReplies || []]) {
+      for (const [i, m] of list.entries()) {
+        if (!isSealed(m.text) || !m.channelId) continue;
+        if (!groups.has(m.channelId)) groups.set(m.channelId, []);
+        groups.get(m.channelId).push({ ref: m, id: `${groups.get(m.channelId).length}:${i}`, content: m.text });
+      }
+    }
+    for (const [channelId, items] of groups) {
+      const opened = await NativeBridge.e2e("decryptMany", this.state.auth.currentUserId, channelId, items.map(({ id, content }) => ({ id, content }))).catch(() => null);
+      const byId = new Map((Array.isArray(opened) ? opened : []).map((o) => [o.id, o]));
+      for (const item of items) {
+        const o = byId.get(item.id);
+        item.ref.protectedEndToEnd = true;
+        if (o?.envelope) {
+          item.ref.text = String(o.envelope.t || "");
+          if (o.envelope.a) item.ref.attachment = { name: o.envelope.a.name, size: o.envelope.a.size, mimeType: o.envelope.a.mimeType, protectedEndToEnd: true };
+        } else item.ref.text = "(mensagem protegida que este aparelho não conseguiu abrir)";
+      }
+    }
+    return res;
   }
 
   async sendFeedback({ kind, message }) {
@@ -1994,12 +2201,36 @@ class Store {
     this.notify({ skipPersist: true });
     this.onChannelMessageCreated?.(channelId, optimisticMsg);
 
+    // Protected conversation: text and the file's name, type and key travel sealed
+    let wireContent = finalContent;
+    let wireAttachment = options.attachment || null;
+    const att = options.attachment || null;
+    const sealed = await this.sealForChannel(channelId, {
+      v: 1,
+      t: finalContent,
+      a: att && att.e2e ? { name: att.name, size: att.size, isImage: Boolean(att.isImage), isGif: Boolean(att.isGif), mimeType: att.mimeType || "", spoiler: Boolean(att.spoiler), key: att.e2eKey } : undefined
+    });
+    if (sealed.ok) {
+      wireContent = sealed.content;
+      wireAttachment = att ? (att.e2e ? { name: "arquivo protegido", size: "", isImage: false, mimeType: "application/octet-stream", url: att.url, e2e: true } : att) : null;
+      if (att && !att.e2e) {
+        // A file uploaded before the conversation became protected: send it again sealed
+        this.state.messages[channelId] = (this.state.messages[channelId] || []).filter((m) => m.id !== tempId);
+        this.notify({ skipPersist: true });
+        return { error: "Esta conversa acabou de ficar protegida. Anexe o arquivo de novo para enviá-lo protegido." };
+      }
+    } else if (sealed.blocking || (att && att.e2e)) {
+      this.state.messages[channelId] = (this.state.messages[channelId] || []).filter((m) => m.id !== tempId);
+      this.notify({ skipPersist: true });
+      return { error: sealed.error || "Não foi possível proteger a mensagem." };
+    }
+
     const res = await NativeBridge.rpc("sendMessage", {
       channelId,
       authorId: meId,
-      content: finalContent,
+      content: wireContent,
       replyToId: options.replyToId || null,
-      attachment: options.attachment || null,
+      attachment: wireAttachment,
       poll: options.poll || null
     });
 
@@ -2011,6 +2242,7 @@ class Store {
     }
     if (res.ok && res.message) {
       const serverMsg = this.normalizeMessageForViewer(res.message);
+      if (this.needsDecrypt([serverMsg])) await this.decryptIncoming(channelId, [serverMsg]);
       const alreadyHasServer = list.some((m) => m.id === serverMsg.id);
       if (alreadyHasServer) {
         this.state.messages[channelId] = list.filter((m) => m.id !== tempId);
@@ -2048,11 +2280,23 @@ class Store {
       msg.edited = true;
       this.notify();
     }
+    let wire = clean;
+    const a = msg?.attachment?.e2eFile ? msg.attachment : null;
+    const sealed = await this.sealForChannel(channelId, {
+      v: 1,
+      t: clean,
+      a: a ? { name: a.name, size: a.size, isImage: a.isImage, isGif: a.isGif, mimeType: a.mimeType, spoiler: a.spoiler, key: a.e2eKey } : undefined
+    });
+    if (sealed.ok) wire = sealed.content;
+    else if (sealed.blocking) {
+      this.onPermissionNotice?.(sealed.error);
+      return false;
+    }
     const res = await NativeBridge.rpc("editMessage", {
       channelId,
       messageId,
       userId: this.state.auth.currentUserId,
-      newContent: clean
+      newContent: wire
     });
     return Boolean(res.ok);
   }
@@ -2110,11 +2354,18 @@ class Store {
   }
 
   async sendThreadReply(channelId, parentMessageId, content) {
+    let wire = content;
+    const sealed = await this.sealForChannel(channelId, { v: 1, t: String(content || "") });
+    if (sealed.ok) wire = sealed.content;
+    else if (sealed.blocking) {
+      this.onPermissionNotice?.(sealed.error);
+      return;
+    }
     const res = await NativeBridge.rpc("sendThreadReply", {
       channelId,
       parentMessageId,
       authorId: this.state.auth.currentUserId,
-      content
+      content: wire
     });
     if (res.ok && !this.state.messages[channelId]) {
       await this.syncFromBackend();

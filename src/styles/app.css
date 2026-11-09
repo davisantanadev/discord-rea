@@ -8438,3 +8438,55 @@ select optgroup {
   justify-content: flex-end;
   gap: 6px;
 }
+
+/* ===== End-to-end conversations ===== */
+.dm-e2e-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  color: var(--status-green, #23a55a);
+}
+.dm-e2e-badge svg {
+  width: 14px;
+  height: 14px;
+}
+.e2e-file-pending svg,
+.message-file-box > svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.e2e-unlock {
+  display: grid;
+  grid-template-columns: auto 1fr minmax(140px, 200px) auto;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--brand-purple) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand-purple) 40%, transparent);
+}
+.e2e-unlock-icon {
+  display: inline-flex;
+  color: var(--brand-purple);
+}
+.e2e-unlock-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-normal);
+}
+.e2e-unlock-text strong {
+  color: var(--header-primary);
+}
+.e2e-unlock .form-input {
+  height: 34px;
+}
+@media (max-width: 760px) {
+  .e2e-unlock {
+    grid-template-columns: auto 1fr;
+  }
+}

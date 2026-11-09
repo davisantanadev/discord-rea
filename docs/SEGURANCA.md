@@ -81,6 +81,26 @@ Atualizado na versão 1.2.27.
   chaves e troca de chave quando alguém sai), busca e exportação no app e
   política 1.1.
 
+## Ponta a ponta — fase 2: DMs (1.2.33)
+
+- Cada DM tem uma chave sorteada no PC de quem manda a primeira mensagem
+  protegida (`electron/e2eClient.js`), entregue a cada pessoa cifrada com a
+  chave pública dela (X25519 efêmero + HKDF + AES-256-GCM, `electron/e2eCrypto.js`).
+  O servidor guarda só essas cópias (`channel_keys`) e a época atual (`channel_e2e`).
+- Mensagem: `e2e1:<época>:` + AES-256-GCM com a chave da DM, ligada à conversa e
+  à época. O texto, e nome, tipo e chave de cada arquivo, vão juntos dentro dela.
+  Arquivos são cifrados no PC (chave própria) e enviados como bytes opacos (`e2e_*.bin`).
+- Tudo roda no processo principal; a página só recebe o texto aberto.
+- DM protegida: o servidor recusa texto, edição, resposta ou arquivo sem cifra
+  (`UPDATE_REQUIRED`) e enquetes. Uma cópia válida da chave nunca é substituída.
+- Chaves novas ("Esqueci minha senha" em outro PC): o servidor avisa
+  `USER_KEYS_CHANGED` e o app da outra pessoa repassa a chave sozinho.
+- Contas de antes com login salvo confirmam a senha uma vez (aviso na DM).
+- Limites: sem verificação de chaves (um servidor alterado de propósito poderia
+  entregar uma chave falsa); metadados (quem fala com quem, quando, tamanhos)
+  continuam visíveis; mensagens enviadas antes de a DM ficar protegida
+  continuam só com a criptografia do servidor.
+
 ## Privacidade (LGPD) — pasta `.lgpd/`
 - Política de Privacidade e Termos de Uso v1.0 no app (gerados de `.lgpd/policies/` por
   `scripts/build-legal.js`) e no site.
