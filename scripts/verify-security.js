@@ -282,6 +282,18 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   const logLeaks = JSON.stringify(db.prepare(`SELECT * FROM privacy_log`).all()).includes(regAuthor.user.id);
   check("Exclusão fica registrada sem guardar quem era", logged === 1 && !logLeaks);
 
+  // ---- Stylesheet ---------------------------------------------------------------
+  // A brace left open swallows every rule after it (it hid the privacy screens in 1.2.27)
+  const css = fs.readFileSync(path.join(__dirname, "..", "src", "styles", "app.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  let depth = 0;
+  let lowest = 0;
+  for (const ch of css) {
+    if (ch === "{") depth++;
+    if (ch === "}") depth--;
+    lowest = Math.min(lowest, depth);
+  }
+  check("Folha de estilos sem chave aberta ou sobrando", depth === 0 && lowest === 0, `profundidade final ${depth}`);
+
   // ---- Update signatures ------------------------------------------------------
   const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const manifest = Buffer.from(JSON.stringify({ version: "99.0.0", sha256: "a".repeat(64), size: 1, publishedAt: "x" }));

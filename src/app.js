@@ -7753,21 +7753,47 @@ function renderSwitchAccountPrompt() {
 function renderLegalViewer() {
   if (!uiState.legalDoc) return "";
   const isPolicy = uiState.legalDoc === "policy";
+  const title = isPolicy ? "Política de Privacidade" : "Termos de Uso";
   return `
     <div class="modal-backdrop legal-backdrop" data-action="close-legal-backdrop">
-      <div class="modal-card legal-reader" role="dialog" aria-label="${isPolicy ? "Política de Privacidade" : "Termos de Uso"}" data-testid="legal-reader">
-        <div class="legal-reader-head">
-          <div class="legal-reader-tabs">
-            <button type="button" class="${isPolicy ? "active" : ""}" data-action="open-legal" data-doc="policy">Política de Privacidade</button>
-            <button type="button" class="${isPolicy ? "" : "active"}" data-action="open-legal" data-doc="terms">Termos de Uso</button>
+      <div class="legal-reader" role="dialog" aria-modal="true" aria-label="${title}" data-testid="legal-reader">
+        <header class="legal-reader-head">
+          <div class="legal-reader-title">
+            <span class="legal-reader-icon">${isPolicy ? Icons.shieldCheck : Icons.lock}</span>
+            <div>
+              <h2>${title}</h2>
+              <span class="legal-reader-meta">Versão 1.0 · em vigor desde 8 de novembro de 2026</span>
+            </div>
           </div>
           <button class="icon-btn" data-action="close-legal" aria-label="Fechar">${Icons.close}</button>
+        </header>
+        <div class="legal-reader-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected="${isPolicy}" class="${isPolicy ? "active" : ""}" data-action="open-legal" data-doc="policy">Política de Privacidade</button>
+          <button type="button" role="tab" aria-selected="${!isPolicy}" class="${isPolicy ? "" : "active"}" data-action="open-legal" data-doc="terms">Termos de Uso</button>
         </div>
-        <div class="legal-reader-body">${isPolicy ? PRIVACY_POLICY_HTML : TERMS_HTML}</div>
+        <div class="legal-reader-progress"><span data-legal-progress></span></div>
+        <div class="legal-reader-body" data-legal-body data-key="legal-${uiState.legalDoc}">${isPolicy ? PRIVACY_POLICY_HTML : TERMS_HTML}</div>
+        <footer class="legal-reader-foot">
+          <span>Dúvidas sobre seus dados: ${PRIVACY_CONTACT ? `<strong>${escapeHtml(PRIVACY_CONTACT)}</strong>` : "contato a definir"}</span>
+          <button type="button" class="btn btn-primary" data-action="close-legal">Entendi</button>
+        </footer>
       </div>
     </div>
   `;
 }
+
+// Reading progress of the open document (bar under the tabs)
+document.addEventListener(
+  "scroll",
+  (e) => {
+    const body = e.target;
+    if (!(body instanceof HTMLElement) || !body.hasAttribute("data-legal-body")) return;
+    const max = body.scrollHeight - body.clientHeight;
+    const bar = body.parentElement?.querySelector("[data-legal-progress]");
+    if (bar) bar.style.width = `${max > 0 ? Math.min(100, (body.scrollTop / max) * 100) : 100}%`;
+  },
+  true
+);
 
 // Accounts created before the policy (or before a new version) agree once
 function renderPolicyGate(state) {
@@ -9072,6 +9098,12 @@ async function handleGlobalClick(e) {
       e.stopPropagation();
       uiState.legalDoc = btn.getAttribute("data-doc") === "terms" ? "terms" : "policy";
       renderApp();
+      {
+        const legalBody = document.querySelector("[data-legal-body]");
+        if (legalBody) legalBody.scrollTop = 0;
+        const bar = document.querySelector("[data-legal-progress]");
+        if (bar) bar.style.width = "0%";
+      }
       break;
     case "close-legal":
       uiState.legalDoc = null;

@@ -27,11 +27,17 @@ function inline(text) {
 function markdownToHtml(md) {
   const out = [];
   const lines = md.replace(/\r\n/g, "\n").split("\n");
-  let list = false;
+  let depth = 0; // open lists: 1 = list, 2 = list inside an item ("  - ")
   let table = null;
+  const closeLists = (to) => {
+    while (depth > to) {
+      out.push(depth === 2 ? "</ul></li>" : "</ul>");
+      depth--;
+    }
+  };
   const flush = () => {
-    if (list) out.push("</ul>");
-    list = false;
+    closeLists(0);
+    if (out.length && out[out.length - 1].endsWith("<!--open-li-->")) out[out.length - 1] = out[out.length - 1].replace("<!--open-li-->", "</li>");
     if (table) {
       const [head, , ...body] = table;
       const cells = (row) => row.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
@@ -45,7 +51,7 @@ function markdownToHtml(md) {
   };
   for (const line of lines) {
     if (line.startsWith("|")) {
-      if (list) flush();
+      if (depth) flush();
       (table = table || []).push(line);
       continue;
     }
@@ -55,9 +61,21 @@ function markdownToHtml(md) {
       flush();
       out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`);
     } else if (/^\s*- /.test(line)) {
-      if (!list) out.push("<ul>");
-      list = true;
-      out.push(`<li>${inline(line.replace(/^\s*- /, ""))}</li>`);
+      const level = /^ {2,}- /.test(line) && depth >= 1 ? 2 : 1;
+      const text = inline(line.replace(/^\s*- /, ""));
+      if (level === 2 && depth === 1) {
+        // Sub-list goes inside the previous item, which stays open
+        out[out.length - 1] = out[out.length - 1].replace(/<\/li>$/, "");
+        out.push("<ul>");
+        depth = 2;
+      } else if (level === 1) {
+        closeLists(1);
+        if (depth === 0) {
+          out.push("<ul>");
+          depth = 1;
+        }
+      }
+      out.push(`<li>${text}</li>`);
     } else if (line.trim() === "") {
       flush();
     } else {
@@ -66,7 +84,19 @@ function markdownToHtml(md) {
     }
   }
   flush();
-  return out.join("\n");
+  return structure(out.join("\n"));
+}
+
+// Title + version line become the document head; each "##" opens a section,
+// "Resumo" is the highlighted summary (the reader styles them as blocks)
+function structure(html) {
+  const parts = html.split(/(?=<h2>)/);
+  const head = parts.shift();
+  const sections = parts.map((s) => {
+    const summary = /^<h2>Resumo<\/h2>/.test(s);
+    return `<section class="legal-section${summary ? " legal-summary" : ""}">${s}</section>`;
+  });
+  return `<header class="legal-doc-head">${head}</header>\n${sections.join("\n")}`;
 }
 
 const read = (name) => fs.readFileSync(path.join(root, ".lgpd", "policies", name), "utf8");
@@ -108,6 +138,11 @@ if (siteIdx > 0) {
   th { background: #141824; color: #fff; }
   code { background: #141824; padding: 1px 5px; border-radius: 4px; }
   .back { display: inline-block; margin-bottom: 24px; }
+  .legal-doc-head p { color: #8f96aa; margin-top: -8px; }
+  .legal-section { margin: 14px 0; padding: 18px 20px; border-radius: 12px; background: #11141c; border: 1px solid #1f2430; }
+  .legal-section h2 { margin-top: 0; }
+  .legal-summary { background: #161a2e; border-color: #3a4180; }
+  li::marker { color: #8b93ff; }
 </style>
 </head>
 <body><main><a class="back" href="index.html">← Voltar ao Huddle</a>
