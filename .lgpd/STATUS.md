@@ -19,14 +19,14 @@ Observação: o Huddle é mantido por uma pessoa natural, sem fins econômicos, 
 - [x] L6 Anonimização → `privacy_log` guarda hash irreversível
 - [x] L7 Direitos do titular → *Privacidade e dados* (baixar dados, excluir conta); demais pelo canal
 - [x] L8 Incidentes → `incidents/runbook.md`, `incidents/log.md`
-- [x] L9 Política de privacidade → `policies/privacy-policy-v1.0.md` + termos (⏸ revisão jurídica pendente)
+- [x] L9 Política de privacidade → `policies/privacy-policy-v1.1.md` + termos v1.1 (ponta a ponta; ⏸ revisão jurídica pendente). A v1.0 fica guardada como histórico.
 - [x] L10 Menores → `eca-digital.md` (app só para adultos)
 - [ ] L11 RIPD: não exigido (sem dado sensível, sem larga escala, sem decisão automatizada)
 - [x] L12 Encarregado → `encarregado.md`
 - [x] L13 Plano de remediação → `gaps.md`
 
 ## Artefatos
-- `ROPA.md` v1.0 · `policies/privacy-policy-v1.0.md` · `policies/terms-of-use-v1.0.md`
+- `ROPA.md` v1.1 · `policies/privacy-policy-v1.1.md` · `policies/terms-of-use-v1.1.md` (v1.0 = histórico)
 - `incidents/runbook.md` · `incidents/log.md` · `vendors.md` · `transfers.md`
 - `encarregado.md` · `eca-digital.md` · `gaps.md`
 

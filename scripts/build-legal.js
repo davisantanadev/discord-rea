@@ -8,7 +8,7 @@ const fs = require("fs");
 const path = require("path");
 
 const root = path.join(__dirname, "..");
-const VERSION = "1.0";
+const VERSION = "1.1";
 const config = JSON.parse(fs.readFileSync(path.join(root, "app.config.json"), "utf8"));
 const contact = String(config.privacyContactEmail || "").trim();
 const contactHtml = contact ? `<a href="mailto:${contact}">${contact}</a>` : "a definir";

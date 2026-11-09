@@ -261,6 +261,35 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   check("Conta não é criada sem confirmar 18+", !noAdult.ok);
   check("Conta nova sai com a política aceita", regAuthor.user && regAuthor.user.policyAccepted === true);
 
+  // Policy versions: each agreement records the version the app showed
+  {
+    server.authAttempts.clear();
+    const pv = await rpc(port, "register", { email: `pv_${crypto.randomBytes(3).toString("hex")}@teste.dev`, username: `pv_${crypto.randomBytes(3).toString("hex")}`, displayName: "Pv", password: "tatu88preto" });
+    const oldApp = await rawRpc(port, "acceptPrivacyPolicy", { adultConfirmed: true }, pv.sessionToken);
+    check("App antigo (sem versão) registra o aceite da 1.0, não da atual", oldApp.ok && oldApp.user.policyVersionAccepted === "1.0" && oldApp.user.policyAccepted === true);
+    const newApp = await rawRpc(port, "acceptPrivacyPolicy", { adultConfirmed: true, policyVersion: oldApp.user.policyVersion }, pv.sessionToken);
+    check("App novo registra o aceite da versão atual", newApp.ok && newApp.user.policyVersionAccepted === newApp.user.policyVersion && newApp.user.policyVersion === "1.1");
+    const bogus = await rawRpc(port, "acceptPrivacyPolicy", { adultConfirmed: true, policyVersion: "9.9" }, pv.sessionToken);
+    check("Versão de política desconhecida não é registrada como aceita", bogus.ok && bogus.user.policyVersionAccepted === "1.0");
+  }
+
+  // Minimum app version: turned off by default; when on, older apps are told to update
+  {
+    const plain = await request(port, "POST", "/api/rpc", { body: { action: "prelogin", params: { emailOrUsername: "x" } } });
+    process.env.ECO_MIN_APP_VERSION = "1.2.35";
+    const noHeader = await request(port, "POST", "/api/rpc", { body: { action: "prelogin", params: { emailOrUsername: "x" } } });
+    const older = await request(port, "POST", "/api/rpc", { body: { action: "prelogin", params: { emailOrUsername: "x" } }, headers: { "X-Huddle-Version": "1.2.34" } });
+    const same = await request(port, "POST", "/api/rpc", { body: { action: "prelogin", params: { emailOrUsername: "x" } }, headers: { "X-Huddle-Version": "1.2.35" } });
+    const newer = await request(port, "POST", "/api/rpc", { body: { action: "prelogin", params: { emailOrUsername: "x" } }, headers: { "X-Huddle-Version": "1.10.0" } });
+    delete process.env.ECO_MIN_APP_VERSION;
+    const code = (r) => { try { return JSON.parse(r.body).code; } catch (_) { return null; } };
+    check("Sem versão mínima configurada, nenhum app é recusado", plain.status === 200);
+    check("Versão mínima recusa app antigo e app sem versão (426)", noHeader.status === 426 && code(noHeader) === "APP_TOO_OLD" && older.status === 426);
+    check("Versão mínima aceita a mesma versão e as mais novas", same.status === 200 && newer.status === 200);
+    const pre = await request(port, "OPTIONS", "/api/rpc", { headers: { Origin: "file://", "Access-Control-Request-Headers": "x-huddle-version" } });
+    check("O cabeçalho da versão é liberado para o app (CORS)", /x-huddle-version/i.test(pre.headers["access-control-allow-headers"] || ""));
+  }
+
   const secret = "segredo-que-nao-pode-vazar-" + crypto.randomBytes(4).toString("hex");
   const sentSecret = await rpc(port, "sendMessage", { channelId: guildChannelId, content: secret }, tokenAuthor);
   const dbFile = fs.readdirSync(server.dataDir).find((f) => f.endsWith(".sqlite"));

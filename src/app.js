@@ -8,7 +8,7 @@ import { morphInnerHTML, bindReplacingDuplicates } from "./ui/morph.js";
 import { syncEmojiPicker, recordEmojiUse, isEmojiPickerOpen, emojiPickerTarget } from "./ui/emojiPicker.js";
 import { attachMentionAutocomplete } from "./ui/mentions.js";
 import { Icons } from "./components/icons.js";
-import { PRIVACY_POLICY_HTML, TERMS_HTML, PRIVACY_CONTACT } from "./legal/documents.js";
+import { PRIVACY_POLICY_HTML, TERMS_HTML, PRIVACY_CONTACT, POLICY_VERSION } from "./legal/documents.js";
 import { CHANGELOG, changelogSince } from "./changelog.js";
 import {
   NativeBridge,
@@ -6051,6 +6051,12 @@ export function renderApp() {
   const root = document.getElementById("app");
   if (!root) return;
 
+  // The server no longer accepts this version: only updating is left
+  if (uiState.appTooOld) {
+    morphInnerHTML(root, renderAppTooOldScreen(state));
+    return;
+  }
+
   if (!state.auth.isAuthenticated) {
     morphInnerHTML(root, renderAuthScreen(state));
     bindReplacingDuplicates(bindFormEvents);
@@ -8160,7 +8166,7 @@ document.addEventListener("dragstart", (e) => {
   if (e.target instanceof Element && e.target.closest(".guilds-rail, .guild-icon-img")) e.preventDefault();
 });
 
-const PRIVACY_POLICY_VERSION_LABEL = "1.0";
+const PRIVACY_POLICY_VERSION_LABEL = POLICY_VERSION;
 
 function renderLegalViewer() {
   if (!uiState.legalDoc) return "";
@@ -8197,13 +8203,16 @@ function renderLegalViewer() {
 // Accounts created before the policy (or before a new version) agree once
 function renderPolicyGate(state) {
   const me = state.users[state.auth.currentUserId];
-  if (!me || me.policyAccepted !== false) return "";
+  if (!me) return "";
+  const current = me.policyAccepted !== false && (!me.policyVersionAccepted || me.policyVersionAccepted === POLICY_VERSION);
+  if (current) return "";
   return `
     <div class="modal-backdrop policy-gate" data-testid="policy-gate">
       <div class="modal-card" style="max-width:520px;">
         <div class="modal-header"><h2>Política de Privacidade e Termos de Uso</h2></div>
         <div class="modal-body" style="gap:12px;">
-          <p style="color:var(--text-normal);line-height:1.55;">O Huddle agora tem uma Política de Privacidade e Termos de Uso. Eles explicam o que guardamos, por quê, por quanto tempo e como você baixa seus dados ou exclui sua conta.</p>
+          <p style="color:var(--text-normal);line-height:1.55;">A Política de Privacidade e os Termos de Uso do Huddle foram atualizados (versão ${escapeHtml(POLICY_VERSION)}). Eles explicam o que guardamos, por quê, por quanto tempo e como você baixa seus dados ou exclui sua conta.</p>
+          <p style="color:var(--text-normal);line-height:1.55;"><strong>O que mudou:</strong> suas mensagens, fotos, arquivos e enquetes agora são protegidos de ponta a ponta, e sua senha não sai mais do seu PC.</p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-secondary" data-action="open-legal" data-doc="policy">Ler a Política de Privacidade</button>
             <button type="button" class="btn btn-secondary" data-action="open-legal" data-doc="terms">Ler os Termos de Uso</button>
@@ -10589,6 +10598,35 @@ async function checkForUpdates({ quiet = true, startup = false } = {}) {
     showToast(info?.ok ? "Você já está na versão mais recente." : uiState.updateInfo.error);
   }
   renderApp();
+}
+
+// Minimum version: the server turned this version away (NativeBridge.onAppTooOld)
+NativeBridge.onAppTooOld = (minVersion) => {
+  if (uiState.appTooOld) return;
+  uiState.appTooOld = { minVersion: String(minVersion || "") };
+  renderApp();
+};
+
+function renderAppTooOldScreen(state) {
+  const min = uiState.appTooOld?.minVersion || "";
+  const current = window.DiscordNative?.app?.getVersion?.() || "";
+  return `
+    <div class="app-root" data-theme="${escapeHtml(state.settings.theme)}">
+      ${renderTitlebar(state)}
+      <div class="app-too-old" data-testid="app-too-old">
+        <div class="app-too-old-card">
+          <h2>Atualize o ${escapeHtml(getAppName())}</h2>
+          <p>Esta versão${current ? ` (${escapeHtml(current)})` : ""} não funciona mais com o servidor${min ? `: é preciso a ${escapeHtml(min)} ou mais nova` : ""}. A atualização é rápida e suas contas e configurações continuam aqui.</p>
+          ${
+            uiState.updatingApp
+              ? `<div class="update-progress-track"><div class="update-progress-fill js-update-fill" style="width:${uiState.updatePercent || 0}%;"></div></div>
+                 <p class="app-too-old-label js-update-label">${escapeHtml(uiState.updateLabel || "Preparando o download...")}</p>`
+              : `<button type="button" class="btn btn-primary" data-action="install-update" data-testid="app-too-old-update">Atualizar agora</button>`
+          }
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 // Bar under the titlebar while a newer version exists (and while it downloads)

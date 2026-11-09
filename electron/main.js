@@ -1203,7 +1203,7 @@ function registerIpcHandlers(backend) {
   // password is turned into keys on this PC and never sent (electron/authClient.js)
   const callServer = async (action, params, token) => {
     if (backend) return backend.handleClientRequest(action, params || {}, token || null);
-    const headers = { "Content-Type": "application/json" };
+    const headers = { "Content-Type": "application/json", "X-Huddle-Version": BUILD_INFO.version };
     if (token) headers.Authorization = `Bearer ${token}`;
     const res = await net.fetch(`${remoteServerUrl}/api/rpc`, { method: "POST", headers, body: JSON.stringify({ action, params: params || {} }) });
     try {

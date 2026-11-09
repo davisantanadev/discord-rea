@@ -8490,3 +8490,34 @@ select optgroup {
     grid-template-columns: auto 1fr;
   }
 }
+
+/* ===== Version too old for the server ===== */
+.app-too-old {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg-tertiary, #1e1f22);
+}
+.app-too-old-card {
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 28px;
+  border-radius: 14px;
+  background: var(--bg-primary, #313338);
+  color: var(--text-normal);
+  line-height: 1.55;
+  text-align: center;
+}
+.app-too-old-card h2 {
+  margin: 0;
+  color: var(--header-primary);
+}
+.app-too-old-label {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}

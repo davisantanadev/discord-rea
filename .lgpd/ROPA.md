@@ -2,7 +2,7 @@
 
 **Controlador**: Davi Santana (pessoa física, Brasil), mantenedor do Huddle
 **Contato / encarregado**: ver `.lgpd/encarregado.md`
-**Versão**: 1.0 · **Data**: 2026-11-08 · **Próxima revisão**: 2027-05-08
+**Versão**: 1.1 · **Data**: 2026-11-09 · **Próxima revisão**: 2027-05-09
 
 Titulares: só **usuários adultos** (18+), com confirmação no cadastro. Nenhum dado sensível (Art. 5º, II) é pedido; o conteúdo livre das mensagens pode conter qualquer coisa que o usuário decida escrever. O app não toma **decisão automatizada**.
 
@@ -35,10 +35,10 @@ Titulares: só **usuários adultos** (18+), com confirmação no cadastro. Nenhu
 |---|---|
 | Finalidade | entregar mensagens, anexos, reações, enquetes e tópicos a quem pode lê-los |
 | Base legal | Art. 7º, V |
-| Dados | texto, anexos, reações, enquetes, respostas, fixadas |
+| Dados | texto, anexos, reações, enquetes, respostas, fixadas; chaves das conversas cifradas para cada participante (`channel_keys`), época atual (`channel_e2e`) e prova de cada chave (HMAC, `channel_key_checks`) |
 | Retenção | até o titular apagar a mensagem ou a conta; backups criptografados por 14 dias |
-| Segurança | texto, respostas, enquetes e anexos criptografados no banco (AES-256-GCM, chave fora do banco); anexos só com link assinado que vence; permissões por cargo |
-| Limite | não há criptografia de ponta a ponta: o administrador tem acesso técnico (informado na política) |
+| Segurança | desde a 1.2.33 (DMs) e a 1.2.34 (servidores): texto, anexos (com nome e tipo) e enquetes **cifrados de ponta a ponta** no PC de quem envia (AES-256-GCM; chave da conversa entregue a cada participante com X25519); o servidor não abre esse conteúdo. O resto (mensagens antigas, respostas, metadados de anexos) criptografado no banco (AES-256-GCM, chave fora do banco); anexos só com link assinado que vence; permissões por cargo |
+| Limite | o servidor vê metadados (participantes, autor, horário, tamanhos, reações, fixadas, votos); mensagens de antes da proteção seguem só com a criptografia do banco; sem verificação de chaves (informado na política v1.1) |
 
 ## A004 — Relações e servidores
 

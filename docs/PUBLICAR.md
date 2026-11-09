@@ -67,3 +67,7 @@ Interruptores (variáveis de ambiente no `eco.service`):
   todo mundo estiver na 1.2.15 ou mais nova.
 - `ALLOW_UNSIGNED_UPLOADS=1`: volta a servir anexos sem link assinado (só para
   emergência).
+- `ECO_MIN_APP_VERSION=1.2.35` (por exemplo): versões mais antigas só veem a tela
+  "Atualize o Huddle". Apps antes da 1.2.35 não mandam a versão e contam como
+  antigos, e nelas a tela não existe (veem erros e a faixa de atualização): só
+  ligue quando quase todos já estiverem na 1.2.35 ou mais nova.

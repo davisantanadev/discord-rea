@@ -3,6 +3,15 @@
 // o que mudou no código. Ao publicar uma versão nova, acrescente a entrada aqui.
 export const CHANGELOG = [
   {
+    version: "1.2.35",
+    date: "2026-11-09",
+    title: "Política de Privacidade 1.1",
+    items: [
+      "A Política de Privacidade e os Termos de Uso foram atualizados para explicar a proteção de ponta a ponta. O app pede para você ler e aceitar uma vez.",
+      "Se um dia uma versão ficar antiga demais para funcionar, o app avisa e atualiza com um clique, em vez de dar erros."
+    ]
+  },
+  {
     version: "1.2.34",
     date: "2026-11-09",
     title: "Servidores protegidos de ponta a ponta",

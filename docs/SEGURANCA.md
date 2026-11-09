@@ -123,8 +123,22 @@ Atualizado na versão 1.2.27.
 - Limites: os mesmos das DMs; mensagens de antes de o canal ficar protegido
   continuam só com a criptografia do servidor.
 
+## Fase 4: política 1.1 e versão mínima (1.2.35)
+
+- Busca e menções já rodavam no PC, sobre o texto aberto: nada mudou para elas.
+- Política e Termos v1.1 (`.lgpd/policies/*-v1.1.md`) explicam a proteção de ponta
+  a ponta e seus limites. O servidor registra a versão que cada app mostrou
+  (`policyVersion`; app antigo = 1.0) e devolve `policyVersionAccepted`; da 1.2.35
+  em diante o app pede o aceite de novo quando a versão aceita não é a atual. Assim
+  ninguém aceita a 1.1 lendo o texto da 1.0, e ninguém fica preso numa versão antiga.
+- Versão mínima: o app manda `X-Huddle-Version` em todo pedido. Com
+  `ECO_MIN_APP_VERSION` (ou `minAppVersion` na config) o servidor responde 426
+  `APP_TOO_OLD` a apps mais antigos (ou sem o cabeçalho, ou seja, antes da 1.2.35),
+  e o app mostra só a tela "Atualize o Huddle" com o botão de atualizar. Desligado
+  por padrão.
+
 ## Privacidade (LGPD) — pasta `.lgpd/`
-- Política de Privacidade e Termos de Uso v1.0 no app (gerados de `.lgpd/policies/` por
+- Política de Privacidade e Termos de Uso v1.1 no app (gerados de `.lgpd/policies/` por
   `scripts/build-legal.js`) e no site.
 - Cadastro exige 18+ e aceite; contas existentes aceitam uma vez por versão.
 - *Configurações > Privacidade e dados*: baixar meus dados (JSON), excluir minha conta
@@ -155,8 +169,10 @@ recusando redes internas.
 6. (Opcional) Certificado de assinatura de código do Windows.
 
 ## Limites que continuam
-- Sem criptografia de ponta a ponta: o servidor guarda a chave das mensagens para
-  mostrá-las a quem pode ler, então quem administra o servidor consegue lê-las.
+- Mensagens de antes da proteção de ponta a ponta (antes da 1.2.33 nas DMs e da
+  1.2.34 nos servidores) seguem só com a criptografia do banco, que o servidor abre.
+- Metadados (quem fala com quem, quando, tamanhos, reações, votos) continuam
+  visíveis para o servidor; não há verificação de chaves.
 - A voz é P2P por padrão: quem está na call vê o IP de quem fala com ele, a menos
   que a pessoa ligue "Ocultar meu IP nas chamadas".
 - Dependências de build com alertas moderados do `npm audit` (minimatch, usado só

@@ -87,6 +87,9 @@ export const NativeBridge = {
     const baseUrl = info.httpUrl || info.url || (typeof window !== "undefined" ? window.location.origin : "");
     const headers = { "Content-Type": "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
+    // Lets the server turn away versions too old to work (minimum version)
+    const version = (typeof window !== "undefined" && window.DiscordNative?.app?.getVersion?.()) || "";
+    if (version) headers["X-Huddle-Version"] = version;
     const httpRes = await fetch(`${baseUrl}/api/rpc`, { method: "POST", headers, body: JSON.stringify({ action, params }) });
     return httpRes.json();
   },
@@ -98,6 +101,9 @@ export const NativeBridge = {
     }
     if (res && res.code === "EMAIL_NOT_VERIFIED" && typeof this.onEmailNotVerified === "function") {
       this.onEmailNotVerified();
+    }
+    if (res && res.code === "APP_TOO_OLD" && typeof this.onAppTooOld === "function") {
+      this.onAppTooOld(res.minVersion || "");
     }
     return res;
   },

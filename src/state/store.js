@@ -6,6 +6,7 @@
 
 import { NativeBridge, CallSounds, ScreenShare, VoiceDevices, VAD, Voice, Camera } from "../services/gatewayAdapter.js";
 import { createDenoisedStream } from "../services/noiseSuppressor.js";
+import { POLICY_VERSION } from "../legal/documents.js";
 
 // "Supressão de ruído" is a choice of this PC (on unless turned off)
 const NOISE_SUPPRESSION_KEY = "eco.noiseSuppression";
@@ -1007,7 +1008,7 @@ class Store {
   }
 
   async register({ email, displayName, username, password, acceptPolicy = false, adultConfirmed = false }) {
-    const res = await NativeBridge.rpc("register", { email, displayName, username, password, acceptPolicy, adultConfirmed });
+    const res = await NativeBridge.rpc("register", { email, displayName, username, password, acceptPolicy, adultConfirmed, policyVersion: POLICY_VERSION });
     if (!res.ok) return res;
     return this.startSession(res);
   }
@@ -1104,7 +1105,7 @@ class Store {
   // Privacy (LGPD): policy agreement, "Baixar meus dados", "Excluir minha conta"
   // ==========================================================================
   async acceptPrivacyPolicy() {
-    const res = await NativeBridge.rpc("acceptPrivacyPolicy", { adultConfirmed: true });
+    const res = await NativeBridge.rpc("acceptPrivacyPolicy", { adultConfirmed: true, policyVersion: POLICY_VERSION });
     if (res.ok && res.user) {
       const me = this.state.users[res.user.id];
       this.state.users[res.user.id] = { ...(me || {}), ...res.user };

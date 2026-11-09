@@ -106,7 +106,12 @@ const ACTOR_PARAM_KEYS = ["actorId", "userId", "currentUserId", "fromUserId", "a
 // only reach these actions (everything else answers EMAIL_NOT_VERIFIED)
 // Privacy policy / terms version people agree to (.lgpd/policies). A new
 // material version makes everyone agree again before using the app.
-const PRIVACY_POLICY_VERSION = "1.0";
+const PRIVACY_POLICY_VERSION = "1.1";
+// Versions an app may show and agree to. Each person's agreement records the
+// version their app showed (an app from before 1.2.35 doesn't say: 1.0); apps
+// from 1.2.35 ask again whenever the agreed version isn't the current one.
+const KNOWN_POLICY_VERSIONS = ["1.0", "1.1"];
+const agreedPolicyVersion = (params) => (KNOWN_POLICY_VERSIONS.includes(String(params.policyVersion || "")) ? String(params.policyVersion) : "1.0");
 
 // Feedback/suggestions from "Configurações > Feedback" reach only this account
 // (and only once its e-mail is confirmed); nobody else can list them.
@@ -1123,8 +1128,10 @@ class DiscordBackendServer {
       profileBorderColor: row.profile_border_color || "#3f4147",
       callTileColor: row.call_tile_color || "",
       // Agreed to the current privacy policy/terms and confirmed being an adult
-      policyAccepted: row.policy_version_accepted === PRIVACY_POLICY_VERSION && Boolean(row.adult_confirmed),
+      // Apps before 1.2.35 only know 1.0 (they'd show the 1.0 text again)
+      policyAccepted: KNOWN_POLICY_VERSIONS.includes(row.policy_version_accepted) && Boolean(row.adult_confirmed),
       policyVersion: PRIVACY_POLICY_VERSION,
+      policyVersionAccepted: row.policy_version_accepted || null,
       isAppAdmin: this.isAppAdminRow(row),
       isBot: false
     };
@@ -1891,6 +1898,22 @@ class DiscordBackendServer {
     }
     const dm = this.db.prepare(`SELECT user1_id, user2_id FROM dm_channels WHERE id = ?`).get(channelId);
     return dm ? [dm.user1_id, dm.user2_id] : [];
+  }
+
+  // null when the app's version is allowed; else the answer that asks for an update
+  appTooOld(versionHeader) {
+    const min = String(process.env.ECO_MIN_APP_VERSION || this.config.minAppVersion || "").trim();
+    if (!/^\d+(\.\d+)*$/.test(min)) return null;
+    const v = /^\d+(\.\d+)*$/.test(String(versionHeader || "").trim()) ? String(versionHeader).trim() : "0";
+    const a = v.split(".").map(Number);
+    const b = min.split(".").map(Number);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      if ((a[i] || 0) !== (b[i] || 0)) {
+        if ((a[i] || 0) > (b[i] || 0)) return null;
+        return { ok: false, code: "APP_TOO_OLD", minVersion: min, error: `Esta versão do Huddle é antiga demais. Atualize para a ${min} ou mais nova para continuar.` };
+      }
+    }
+    return null;
   }
 
   // Current end-to-end key epoch of a conversation (0 = not protected yet)
@@ -2674,8 +2697,8 @@ class DiscordBackendServer {
           .run(id, now);
         this.db
           .prepare(`UPDATE users SET policy_version_accepted = ?, policy_accepted_at = ?, adult_confirmed = 1 WHERE id = ?`)
-          .run(PRIVACY_POLICY_VERSION, now, id);
-        this.logPrivacyEvent(id, "POLICY_ACCEPTED", `v${PRIVACY_POLICY_VERSION} at sign-up`);
+          .run(agreedPolicyVersion(params), now, id);
+        this.logPrivacyEvent(id, "POLICY_ACCEPTED", `v${agreedPolicyVersion(params)} at sign-up`);
 
         // New accounts start with no servers: they join through invites
 
@@ -3859,8 +3882,8 @@ class DiscordBackendServer {
         if (params.adultConfirmed !== true) return { ok: false, error: "Confirme que você tem 18 anos ou mais." };
         this.db
           .prepare(`UPDATE users SET policy_version_accepted = ?, policy_accepted_at = ?, adult_confirmed = 1 WHERE id = ?`)
-          .run(PRIVACY_POLICY_VERSION, Date.now(), actorId);
-        this.logPrivacyEvent(actorId, "POLICY_ACCEPTED", `v${PRIVACY_POLICY_VERSION}`);
+          .run(agreedPolicyVersion(params), Date.now(), actorId);
+        this.logPrivacyEvent(actorId, "POLICY_ACCEPTED", `v${agreedPolicyVersion(params)}`);
         return { ok: true, user: this.serializeUser(this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(actorId)) };
       }
 
@@ -5208,7 +5231,7 @@ class DiscordBackendServer {
         // calling it gains nothing it could not do on its own: "*" is safe here
         res.setHeader("Access-Control-Allow-Origin", "*");
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
-        res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Huddle-Version");
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Referrer-Policy", "no-referrer");
         res.setHeader("X-Frame-Options", "DENY");
@@ -5366,6 +5389,15 @@ class DiscordBackendServer {
               if (totalBytes > MAX_BODY_BYTES && !LARGE_BODY_ACTIONS.has(body.action)) {
                 res.writeHead(413, { "Content-Type": "application/json" });
                 res.end(JSON.stringify({ ok: false, code: "TOO_LARGE", error: "Pedido grande demais." }));
+                return;
+              }
+              // Minimum app version (ECO_MIN_APP_VERSION / config.minAppVersion):
+              // older apps get a clear "update" answer instead of half-working.
+              // Apps before 1.2.35 don't send their version and count as older.
+              const tooOld = this.appTooOld(req.headers["x-huddle-version"]);
+              if (tooOld) {
+                res.writeHead(426, { "Content-Type": "application/json" });
+                res.end(JSON.stringify(tooOld));
                 return;
               }
               const authHeader = String(req.headers.authorization || "");
