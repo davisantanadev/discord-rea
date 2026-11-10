@@ -66,7 +66,8 @@ function morphNode(from, to) {
   if (from.hasAttribute("data-static") && from.getAttribute("data-static") === to.getAttribute("data-static") && from.firstChild) return;
   if (from.hasAttribute("data-keep-children") || from.hasAttribute("data-share-video-slot")) return;
   if (from.tagName === "TEXTAREA") {
-    syncFormState(from, to);
+    // Chat boxes keep what is being typed whatever the render
+    if (!from.hasAttribute("data-keep-value")) syncFormState(from, to);
     return;
   }
   morphChildren(from, to);

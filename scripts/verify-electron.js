@@ -2528,6 +2528,30 @@ async function runVerification() {
     const paused = await waitFor(() => playerNow().querySelector("audio").paused);
     const themed = Boolean(playerNow()) && getComputedStyle(playerNow().querySelector(".hp-play")).backgroundColor !== "rgba(0, 0, 0, 0)";
 
+    // Videos: a normal one is sent; one over the limit is refused without taking the window down
+    window.__keepAlive = "yes";
+    const vidBytes = new Uint8Array(3 * 1024 * 1024);
+    for (let i = 0; i < vidBytes.length; i += 4099) vidBytes[i] = i % 251;
+    const vid = await window.__DISCORD_STAGE_FILE__(new File([vidBytes], "video.mp4", { type: "video/mp4" }), "c_general");
+    const bigVid = await window.__DISCORD_STAGE_FILE__(new File([new Uint8Array(12 * 1024 * 1024)], "grande.mp4", { type: "video/mp4" }), "c_general");
+    const vidMsg = vid ? await store.sendMessage("c_general", "vídeo", { attachment: vid }) : null;
+    const videoCard = await waitFor(() => vidMsg && card(vidMsg.id)?.querySelector(".hplayer.video"));
+
+    // Multi-line text with formatting: Enter sends, Shift+Enter would only break the line
+    store.selectGuild("g_rea", "c_general");
+    await wait(300);
+    const box = document.getElementById("composer-text-input");
+    box.focus();
+    const NL = String.fromCharCode(10), FENCE = String.fromCharCode(96).repeat(3);
+    box.value = ["linha um", "linha **dois** e __sublinhado__", "> citação", FENCE, "código *cru*", FENCE].join(NL);
+    const shiftEnter = new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true });
+    box.dispatchEvent(shiftEnter);
+    const shiftKeptText = box.value.includes("linha um") && !shiftEnter.defaultPrevented;
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    const formatted = await waitFor(() => [...document.querySelectorAll(".message-text")].find((el) => el.querySelector("strong") && el.querySelector("u") && el.querySelector("br") && el.querySelector("blockquote") && el.querySelector("pre code")));
+    const rawInsideCode = formatted?.querySelector("pre code")?.innerHTML.includes("*cru*") && !formatted.querySelector("pre code em");
+    const boxCleared = document.getElementById("composer-text-input").value === "";
+
     // The picture opens in the viewer with working Salvar / Abrir
     card(picMsg.id).querySelector("img.message-attachment-img").click();
     const viewer = await waitFor(() => document.querySelector('[data-testid="media-viewer"]'));
@@ -2542,7 +2566,11 @@ async function runVerification() {
       spoilerCoversAgain: Boolean(hiddenAgain),
       audioPlayerThemed: themed && Boolean(hasDuration),
       audioPlays: Boolean(playing) && Boolean(paused),
-      viewerButtons
+      viewerButtons,
+      videoSent: Boolean(videoCard),
+      bigVideoRefused: bigVid === null,
+      windowStillAlive: window.__keepAlive === "yes",
+      multiLineSend: shiftKeptText && Boolean(formatted) && Boolean(rawInsideCode) && boxCleared
     };
   })()`);
   recordTest(

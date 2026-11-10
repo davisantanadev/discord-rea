@@ -1077,6 +1077,28 @@ button {
   line-height: 1.375rem;
   color: var(--text-normal);
   word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+.message-text u {
+  text-decoration: underline;
+}
+
+.message-text h1,
+.message-text h2,
+.message-text h3 {
+  margin: 6px 0 2px;
+  line-height: 1.25;
+  color: var(--header-primary);
+}
+.message-text h1 { font-size: 1.5em; }
+.message-text h2 { font-size: 1.25em; }
+.message-text h3 { font-size: 1.1em; }
+
+.message-text ul {
+  margin: 2px 0;
+  padding-left: 22px;
+  list-style: disc;
 }
 
 .message-text code {
@@ -1264,6 +1286,26 @@ button {
   font-size: 15px;
   color: var(--text-normal);
   padding: 11px 0;
+}
+
+/* Multi-line boxes: grow with the text up to a limit, then scroll */
+textarea.composer-input,
+textarea.call-chat-input {
+  resize: none;
+  field-sizing: content;
+  min-height: 1.4em;
+  max-height: 40vh;
+  overflow-y: auto;
+  line-height: 1.375rem;
+  font-family: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+  scrollbar-width: thin;
+}
+textarea.call-chat-input {
+  padding: 8px 4px;
+  max-height: 30vh;
 }
 
 .composer-input::placeholder {

@@ -548,18 +548,30 @@ function formatMessageMarkdown(rawText) {
     links.push(url);
     return `\u0000${links.length - 1}\u0000`;
   });
-  html = html.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_m, _lang, code) => {
-    return `<pre><code>${code.trim()}</code></pre>`;
-  });
-  html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  // Code is set aside too: nothing inside it is formatted
+  const codes = [];
+  const stash = (h) => {
+    codes.push(h);
+    return `\u0001${codes.length - 1}\u0001`;
+  };
+  html = html.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_m, _lang, code) => stash(`<pre><code>${code.replace(/^\n+|\s+$/g, "")}</code></pre>`));
+  html = html.replace(/`([^`\n]+)`/g, (_m, code) => stash(`<code>${code}</code>`));
   html = html.replace(
     /\|\|([^|]+)\|\|/g,
     '<span class="spoiler-tag" data-action="toggle-spoiler" title="Clique para revelar spoiler">$1</span>'
   );
+  html = html.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>");
   html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/__([^_\n]+)__/g, "<u>$1</u>");
   html = html.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  html = html.replace(/(^|[\s>(])_([^_\n]+)_(?=$|[\s<.,;:!?)])/g, "$1<em>$2</em>");
   html = html.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-  html = html.replace(/(^|\n)&gt;\s*(.+)/g, "$1<blockquote>$2</blockquote>");
+  // Line-based blocks: headings, quotes and lists
+  html = html.replace(/(^|\n)(#{1,3}) +([^\n]+)/g, (_m, lead, hashes, text) => `${lead}<h${hashes.length}>${text}</h${hashes.length}>`);
+  html = html.replace(/(^|\n)&gt; ?([^\n]+)/g, "$1<blockquote>$2</blockquote>");
+  html = html.replace(/(^|\n)[-*] +([^\n]+)/g, "$1<li>$2</li>");
+  html = html.replace(/(?:<li>[^\n]*<\/li>\n?)+/g, (m) => `<ul>${m.replace(/\n/g, "")}</ul>`);
+  html = html.replace(/(<\/(?:h[1-3]|blockquote|ul)>)\n/g, "$1");
   const users = Object.values(store.getState().users || {});
   const activeGuild = store.getActiveGuild();
   const guildRoles = activeGuild?.roles || [];
@@ -580,6 +592,7 @@ function formatMessageMarkdown(rawText) {
     return `${lead}<span class="mention-pill" data-mention="${escapeHtml(clean)}" data-action="open-user-popout" data-user-id="${escapeHtml(u.id)}">@${escapeHtml(clean)}</span>${name.slice(clean.length)}`;
   });
   html = html.replace(/\n/g, "<br/>");
+  html = html.replace(/\u0001(\d+)\u0001/g, (_m, i) => codes[Number(i)]);
   html = html.replace(/\u0000(\d+)\u0000/g, (_m, i) => {
     const url = links[Number(i)];
     return `<a class="chat-link" href="${url}" data-action="open-link" data-url="${url}" title="${url}">${url}</a>`;
@@ -2232,7 +2245,7 @@ function renderCallChatPanel(state, ch) {
         }
         <form class="call-chat-box" id="call-chat-form" data-channel-id="${escapeHtml(ch.id)}">
           ${renderComposerPlus("call", ch.id)}
-          <input class="call-chat-input" name="message" autocomplete="off" placeholder="Conversar em ${escapeHtml(ch.name)}" data-testid="call-chat-input" />
+          <textarea class="call-chat-input" name="message" rows="1" data-keep-value autocomplete="off" placeholder="Conversar em ${escapeHtml(ch.name)}" data-testid="call-chat-input"></textarea>
           <button type="button" class="composer-gif-btn" data-action="open-gif-picker" data-target="call" title="Enviar GIF">GIF</button>
           <button type="button" class="icon-btn" data-action="open-emoji-picker" data-message-id="call-composer" title="Escolher Emoji">${Icons.smile}</button>
         </form>
@@ -2979,15 +2992,17 @@ function renderChatStage(state) {
             ${bannerHtml}
             <form id="message-composer-form" class="composer-box ${bannerHtml ? "has-banner" : ""}">
               ${renderComposerPlus("chat", channel.id)}
-              <input
-                type="text"
+              <textarea
+                rows="1"
+                data-keep-value
                 id="composer-text-input"
                 data-testid="composer-input"
                 class="composer-input"
                 ${perms.send ? "" : "disabled"}
                 placeholder="${perms.send ? `Conversar em ${isDm ? `@${channel.name}` : `#${channel.name}`}` : "Você não tem permissão para enviar mensagens neste canal"}"
                 autocomplete="off"
-              />
+                spellcheck="true"
+              ></textarea>
               ${perms.send ? `<button type="button" class="composer-gif-btn" data-action="open-gif-picker" data-target="chat" title="Enviar GIF" data-testid="composer-gif-btn">GIF</button>` : ""}
               <button type="button" class="icon-btn" data-action="open-emoji-picker" data-message-id="composer" title="Escolher Emoji">${Icons.smile}</button>
             </form>
@@ -6115,6 +6130,17 @@ function renderContextMenu() {
 // Master Render Cycle & Form / Media Event Binding
 // ==========================================================================
 
+// Chat boxes are multi-line: Enter sends, Shift+Enter breaks the line
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.defaultPrevented) return;
+    const t = e.target;
+    if (!t?.matches?.("textarea.composer-input, textarea.call-chat-input")) return;
+    e.preventDefault();
+    t.form?.requestSubmit();
+  });
+}
+
 // Paints the live state (time, bar, play/pause icon) of a custom player
 function syncPlayer(p) {
   const m = p.querySelector(".hp-media");
@@ -6514,7 +6540,20 @@ function activeChatChannelId(forCall = false) {
 async function stageChatFile(file, channelId = activeChatChannelId()) {
   const isImage = file.type.startsWith("image/");
   const sizeLabel = file.size >= 1024 * 1024 ? `${(file.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
-  const base64Data = await readFileAsBase64(file);
+  // The server takes images up to 8 MB and other files up to 10 MB. Reading a much
+  // bigger file (a long video) into memory used to crash the whole window.
+  const limitMb = isImage ? 8 : 10;
+  if (file.size > limitMb * 1024 * 1024) {
+    showToast(`Arquivo grande demais (${(file.size / 1048576).toFixed(1)} MB). O limite é de ${limitMb} MB por arquivo.`);
+    return null;
+  }
+  let base64Data;
+  try {
+    base64Data = await readFileAsBase64(file);
+  } catch (_) {
+    showToast("Não foi possível ler o arquivo.");
+    return null;
+  }
   // Protected conversation: the file is encrypted on this PC; the server only
   // stores bytes it can't read (name, type and key go inside the message)
   if (channelId && (await store.prepareE2eChannel(channelId)).ok) {
@@ -6814,12 +6853,12 @@ function bindFormEvents() {
       if (!staged) return;
       uiState[key] = staged;
       renderApp();
-      const again = key === "callStagedAttachment" ? document.querySelector("#call-chat-form input[name=message]") : document.getElementById("composer-text-input");
+      const again = key === "callStagedAttachment" ? document.querySelector("#call-chat-form [name=message]") : document.getElementById("composer-text-input");
       again?.focus();
     });
   };
   bindPasteAttach(document.getElementById("composer-text-input"), "stagedAttachment");
-  bindPasteAttach(document.querySelector("#call-chat-form input[name=message]"), "callStagedAttachment");
+  bindPasteAttach(document.querySelector("#call-chat-form [name=message]"), "callStagedAttachment");
 
   // "@" mentions: the people, @everyone/@all/@todos, and server roles in the channel
   const peopleOfChannel = (channelId) => {
@@ -6880,7 +6919,7 @@ function bindFormEvents() {
   const mentionAvatar = (u) => renderAvatar(u, "", false, "width:24px;height:24px;min-width:24px;font-size:10px;");
   attachMentionAutocomplete(document.getElementById("composer-text-input"), () => peopleOfChannel(store.getActiveChannel()?.id), mentionAvatar);
   attachMentionAutocomplete(
-    document.querySelector("#call-chat-form input[name=message]"),
+    document.querySelector("#call-chat-form [name=message]"),
     () => peopleOfChannel(document.getElementById("call-chat-form")?.getAttribute("data-channel-id")),
     mentionAvatar
   );
@@ -6892,7 +6931,7 @@ function bindFormEvents() {
       if (composerInput.value.trim()) store.notifyTyping(store.getActiveChannel()?.id);
     });
   }
-  const callChatInput = document.querySelector("#call-chat-form input[name=message]");
+  const callChatInput = document.querySelector("#call-chat-form [name=message]");
   if (callChatInput) {
     callChatInput.addEventListener("input", () => {
       if (callChatInput.value.trim()) store.notifyTyping(document.getElementById("call-chat-form")?.getAttribute("data-channel-id"));
@@ -7694,7 +7733,7 @@ function bindFormEvents() {
     }
     callChatForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const input = callChatForm.querySelector("input[name=message]");
+      const input = callChatForm.querySelector("[name=message]");
       const text = input.value;
       const attachment = uiState.callStagedAttachment;
       if (!text.trim() && !attachment) return;
@@ -7705,7 +7744,7 @@ function bindFormEvents() {
       await store.sendMessage(callChatForm.getAttribute("data-channel-id"), text, { attachment, replyToId });
       const list = document.getElementById("call-chat-scroller");
       if (list) list.scrollTop = list.scrollHeight;
-      document.querySelector("#call-chat-form input[name=message]")?.focus();
+      document.querySelector("#call-chat-form [name=message]")?.focus();
     });
   }
   const callFileInput = document.getElementById("call-chat-file-input");
@@ -7717,7 +7756,7 @@ function bindFormEvents() {
       const staged = await stageChatFile(file, activeChatChannelId(true));
       if (staged) uiState.callStagedAttachment = staged;
       renderApp();
-      document.querySelector("#call-chat-form input[name=message]")?.focus();
+      document.querySelector("#call-chat-form [name=message]")?.focus();
     });
   }
 
@@ -8608,7 +8647,7 @@ async function handleGlobalClick(e) {
     case "toggle-call-chat":
       uiState.callChatOpen = !uiState.callChatOpen;
       renderApp();
-      if (uiState.callChatOpen) document.querySelector("#call-chat-form input")?.focus();
+      if (uiState.callChatOpen) document.querySelector("#call-chat-form [name=message]")?.focus();
       break;
     case "open-call-view":
       store.openCallView(btn.getAttribute("data-channel-id"));
@@ -9858,7 +9897,7 @@ async function handleGlobalClick(e) {
       if (target === "composer" || target === "call-composer") {
         const inp =
           target === "call-composer"
-            ? document.querySelector("#call-chat-form input[name=message]")
+            ? document.querySelector("#call-chat-form [name=message]")
             : document.getElementById("composer-text-input");
         if (inp) {
           // Inserted where the cursor is, keeping the emoji picker open so the user can click multiple emojis
@@ -9927,7 +9966,7 @@ async function handleGlobalClick(e) {
       if (btn.closest(".call-chat")) {
         uiState.callReplyToId = btn.getAttribute("data-message-id");
         renderApp();
-        document.querySelector("#call-chat-form input[name=message]")?.focus();
+        document.querySelector("#call-chat-form [name=message]")?.focus();
         break;
       }
       uiState.replyingToMessageId = btn.getAttribute("data-message-id");

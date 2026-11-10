@@ -3,6 +3,16 @@
 // o que mudou no código. Ao publicar uma versão nova, acrescente a entrada aqui.
 export const CHANGELOG = [
   {
+    version: "1.2.37",
+    date: "2026-11-10",
+    title: "Quebra de linha e formatação",
+    items: [
+      "Agora dá para quebrar linha no chat: Shift+Enter pula para a linha de baixo e Enter envia. Vale para o chat normal e para o chat da call, e a caixa cresce com o texto.",
+      "A formatação funciona de verdade: **negrito**, *itálico*, __sublinhado__, ~~riscado~~, `código`, blocos de código, > citação, listas com - e títulos com #.",
+      "Arquivos grandes demais (acima de 10 MB, 8 MB para fotos) agora são recusados com um aviso, em vez de fechar a call e reiniciar o app."
+    ]
+  },
+  {
     version: "1.2.36",
     date: "2026-11-09",
     title: "Fotos, vídeos e áudios no chat",
